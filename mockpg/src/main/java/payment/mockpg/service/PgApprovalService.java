@@ -4,7 +4,6 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +24,7 @@ public class PgApprovalService {
     private final PgCallbackSender pgCallbackSender;
     private final ScheduledExecutorService pgCallbackScheduler;
     private final MockProperties properties;
+    private final PgRandom random;
 
     public String approve(PgApprovalRequest request) {
         String pgTransactionId = "PGTX-" + UUID.randomUUID();
@@ -58,15 +58,29 @@ public class PgApprovalService {
             return min;
         }
 
-        return ThreadLocalRandom.current().nextLong(min, max);
+        return random.nextLong(min, max);
     }
 
     private void decideAndCallback(String pgTransactionId) {
         transactionStore.find(pgTransactionId).ifPresent(transaction -> {
-            boolean approved = ThreadLocalRandom.current().nextDouble() < properties.getApprovalProbability();
+            boolean approved = random.nextDouble() < properties.getApprovalProbability();
             PgTransactionStatus decision = approved ? PgTransactionStatus.APPROVED : PgTransactionStatus.REJECTED;
             transaction.decide(decision);
+
+            MockProperties.Callback callback = properties.getCallback();
+            if (random.nextDouble() < callback.getDropProbability()) {
+                log.warn("Simulating lost callback: pgTransactionId = {}, decision = {}", pgTransactionId, decision);
+                return;
+            }
+
             pgCallbackSender.sendCallback(transaction, approved);
+
+            if (random.nextDouble() < callback.getDuplicateProbability()) {
+                log.warn("Simulating duplicate callback: pgTransactionId = {}, delayMs = {}",
+                    pgTransactionId, callback.getDuplicateDelayMs());
+                pgCallbackScheduler.schedule(() -> pgCallbackSender.sendCallback(transaction, approved),
+                    callback.getDuplicateDelayMs(), TimeUnit.MILLISECONDS);
+            }
         });
     }
 }

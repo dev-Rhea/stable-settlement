@@ -121,3 +121,28 @@ CREATE TABLE IF NOT EXISTS balance_hold (
     updated_at        DATETIME(6),
     INDEX idx_balance_hold_payer (payer_id)
 );
+
+-- 결제 이벤트 기반 사용자 알림 (payment-events 구독)
+CREATE TABLE IF NOT EXISTS payment_notification (
+    id                BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id           BIGINT NOT NULL,
+    payment_reference VARCHAR(255) NOT NULL,
+    event_type        VARCHAR(40) NOT NULL,
+    message           VARCHAR(500) NOT NULL,
+    created_at        DATETIME(6) NOT NULL,
+    CONSTRAINT uk_payment_notification UNIQUE (payment_reference, event_type, user_id),
+    INDEX idx_payment_notification_user (user_id, created_at)
+);
+
+-- 대사 불일치 운영 알림 (reconciliation-events 구독)
+CREATE TABLE IF NOT EXISTS operational_alert (
+    id                  BIGINT AUTO_INCREMENT PRIMARY KEY,
+    reconciliation_date DATE NOT NULL,
+    payment_reference   VARCHAR(255) NOT NULL,
+    mismatch_status     VARCHAR(30) NOT NULL,
+    internal_amount     DECIMAL(20, 2),
+    external_amount     DECIMAL(20, 2),
+    currency            VARCHAR(10),
+    created_at          DATETIME(6) NOT NULL,
+    CONSTRAINT uk_operational_alert UNIQUE (reconciliation_date, payment_reference, mismatch_status)
+);

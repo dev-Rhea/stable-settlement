@@ -151,6 +151,10 @@ JWT_SECRET=your-256-bit-secret-key-here-must-be-long-enough \
 `:8081`에서 기동한다. 승인 요청을 받으면 0.5~5초 랜덤 지연 후 90% 확률로 승인하고,
 결제 서비스의 `/internal/pg-callback`으로 비동기 콜백을 보낸다.
 
+실제 PG의 이상 상황도 재현한다. 결정 후 5% 확률로 콜백을 보내지 않고(유실 — 결제 서비스가 상태 재조회로
+결과를 가져가야 함), 10% 확률로 같은 콜백을 1초 뒤 한 번 더 보낸다(중복). 확률은
+`MOCK_PG_CALLBACK_DROP_PROBABILITY`, `MOCK_PG_CALLBACK_DUPLICATE_PROBABILITY`로 바꾸며 0이면 끈다.
+
 ### 4. Settlement Processor (Python)
 
 Docker Compose로 자동 실행되지만, 로컬에서 직접 실행하려면:
@@ -426,35 +430,23 @@ Job 파라미터로 `--reconciliationDate=YYYY-MM-DD` 가 필요하다.
 
 ## Testing
 
-### Java Unit Tests (103 tests)
-
-Docker 없이 도는 단위 테스트다.
+### Java Tests (138 tests, Docker 필요)
 
 ```bash
-# payment-service (81 tests)
-./gradlew :payment-service-java:test \
-  --tests "com.payment.stablesettlement.domain.*" \
-  --tests "com.payment.stablesettlement.application.*" \
-  --tests "com.payment.stablesettlement.infrastructure.*"
-
-# mock-pg (6 tests)
-./gradlew :mockpg:test
-
-# reconciliation-batch (19 tests, H2 인메모리에서 Job 전체 실행)
-./gradlew :reconciliation-batch:test
+./gradlew test
 ```
 
-`reconciliation-batch` 테스트는 H2로 Job을 끝까지 돌려 4가지 판정, 재실행 멱등성,
-실패 Step부터의 재시작, 파티셔닝 결과의 무결성까지 검증한다.
+| 모듈 | 테스트 | 내용 |
+|---|---|---|
+| payment-service-java | 102 | 단위 + Testcontainers(MySQL, Redis, Kafka) 통합. PG는 스텁 빈으로 대체하고 콜백 엔드포인트를 직접 호출해 승인/거절/중복 콜백을 재현 |
+| mockpg | 10 | 거래 상태, 정산 CSV, 콜백 유실·중복 시뮬레이션 |
+| reconciliation-batch | 26 | H2로 Job을 끝까지 실행해 4가지 판정, 재실행 멱등성, 실패 Step부터의 재시작, 파티셔닝 결과 무결성 검증 |
 
-### Java Integration Tests (Docker 필요)
+대사 Job 처리 시간 실측은 일반 테스트에서 빠져 있고 따로 실행한다(MySQL 컨테이너, 약 12분).
 
 ```bash
-./gradlew :payment-service-java:test
+./gradlew :reconciliation-batch:benchmark
 ```
-
-Testcontainers를 사용하여 MySQL, Redis, Kafka를 자동으로 띄운다. PG는 스텁 빈으로 대체하고
-콜백 엔드포인트를 직접 호출해 승인/거절/중복 콜백 시나리오를 재현한다.
 
 ### Python Tests (39 tests, 87%+ coverage)
 
@@ -471,6 +463,39 @@ pytest tests/ -v --cov=src --cov=config --cov-report=term-missing
 | test_consumer.py | 8 | Kafka 메시지 처리, 커밋 정책 |
 | test_kms_encryptor.py | 5 | AES-256-GCM 암호화/복호화 |
 | test_merchant_data_service.py | 4 | 가맹점 데이터 암호화 저장/조회 |
+
+## 검증·실측 결과 (2026-11-23, 로컬 Docker)
+
+### 동시 결제 — 잔액 경합 (`PaymentConcurrencyIntegrationTest`)
+
+잔액 1,000 USDT인 사용자가 100 USDT 결제 50건을 한꺼번에 요청했다(MySQL, Redis, Kafka 컨테이너).
+
+| 항목 | 결과 |
+|---|---|
+| 접수(202) / 잔액 부족(400) / 락 대기 실패(503) | 10 / 40 / 0 |
+| 가예약 합계 | 1,000.00 — 잔액을 넘지 않음, 가용 잔액 0 |
+| 접수 5건 승인 + 5건 거절, 콜백 20건(전 건 2회씩 중복) 동시 전송 | 20건 모두 200 |
+| 최종 잔액 | 보낸 사람 500.00 / 받는 사람 5,500.00, 두 계정 합계 6,000.00 보존, 남은 가예약 0 |
+
+### 대사 Job — 단일 스레드 vs 파티셔닝 (`ReconciliationJobBenchmarkTest`)
+
+MySQL 8 컨테이너, 10만 건(일치 90,000 / 금액 불일치 2,000 / 내부만 4,000 / 외부만 4,000).
+두 Job을 번갈아 5회씩 실행하고 첫 회는 워밍업으로 뺐다. 매 실행 결과(분류별 건수, 알림 건수)가 같은지도 확인했다.
+
+| | 단일 스레드 | 파티셔닝(grid 4) |
+|---|---|---|
+| 대사 Step 평균 (최소~최대) | 26.7초 (26.0~27.7) | 9.6초 (9.4~10.0) — **2.78배** |
+| Job 전체 평균 | 63.4초 | 45.2초 |
+
+Job 전체에서 줄어든 폭이 작은 것은 나머지 시간 대부분이 외부 원장 적재 Step이기 때문이다
+(9.6만 건 INSERT). JDBC URL에 `rewriteBatchedStatements=true`를 주지 않아 배치 INSERT가
+건별로 전송된다. 측정은 현재 설정 그대로 했다.
+
+### 이벤트 구독 (`EventConsumerIntegrationTest`)
+
+- `payment-events` → 사용자 알림(`payment_notification`): 완료는 양쪽, 접수·실패·타임아웃은 보낸 사람에게. 같은 이벤트 재전달 시 1건만 남음. `GET /api/v1/notifications`로 본인 알림 조회.
+- `reconciliation-events` → 운영 알림(`operational_alert`) + `reconciliation.mismatch.alerts` 카운터. 같은 불일치 재전달 시 1건만 남음.
+- 해석할 수 없는 메시지는 재시도 없이 건너뛰고 뒤 메시지를 처리.
 
 ## Docker Services
 

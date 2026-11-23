@@ -33,6 +33,10 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
       acks: all
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      auto-offset-reset: earliest
 
 server:
   port: 8080
@@ -77,3 +81,8 @@ management:
   endpoint:
     health:
       show-details: never
+
+# 대사 배치(reconciliation-batch)가 불일치를 발행하는 토픽. 운영 알림 컨슈머가 구독한다.
+reconciliation:
+  events:
+    topic: ${RECONCILIATION_TOPIC:reconciliation-events}

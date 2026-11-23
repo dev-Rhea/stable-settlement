@@ -10,6 +10,11 @@ mock-pg:
     min-ms: 500
     max-ms: 5000
   approval-probability: 0.9
+  # 콜백 이상 상황 재현(0이면 끔). 결제 서비스의 멱등 처리·PENDING 재조회·대사 배치를 시험할 때 쓴다.
+  callback:
+    drop-probability: ${MOCK_PG_CALLBACK_DROP_PROBABILITY:0.05}
+    duplicate-probability: ${MOCK_PG_CALLBACK_DUPLICATE_PROBABILITY:0.1}
+    duplicate-delay-ms: 1000
 
 payment-service:
   callback-url: ${PAYMENT_SERVICE_CALLBACK_URL:http://localhost:8080/internal/pg-callback}
