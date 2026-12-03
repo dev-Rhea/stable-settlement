@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stable Settlement Demo</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
+    .container { max-width: 900px; margin: 0 auto; padding: 2rem; }
+    h1 { color: #38bdf8; margin-bottom: 0.25rem; }
+    .subtitle { color: #94a3b8; margin-bottom: 2rem; font-size: 0.9rem; }
+    .card { background: #1e293b; border-radius: 12px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .card h2 { margin: 0 0 1rem; font-size: 1rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+    .balance-row { display: flex; gap: 1rem; }
+    .balance-box { flex: 1; background: #0f172a; border-radius: 8px; padding: 1rem; text-align: center; }
+    .balance-box .label { font-size: 0.75rem; color: #64748b; margin-bottom: 0.5rem; }
+    .balance-box .value { font-size: 1.5rem; font-weight: 700; }
+    .balance-box .value.available { color: #22d3ee; }
+    .balance-box .value.held { color: #f59e0b; }
+    .balance-box .value.total { color: #a78bfa; }
+    .form-row { display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; }
+    .form-group { display: flex; flex-direction: column; gap: 0.25rem; }
+    .form-group label { font-size: 0.75rem; color: #94a3b8; }
+    input, select { background: #0f172a; border: 1px solid #334155; color: #e2e8f0; padding: 0.5rem 0.75rem; border-radius: 6px; font-size: 0.9rem; outline: none; }
+    input:focus, select:focus { border-color: #38bdf8; }
+    button { padding: 0.5rem 1.25rem; border-radius: 6px; border: none; cursor: pointer; font-weight: 600; font-size: 0.9rem; transition: opacity 0.15s; }
+    button:hover { opacity: 0.85; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary { background: #0ea5e9; color: #fff; }
+    .btn-secondary { background: #334155; color: #e2e8f0; }
+    .status-badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+    .status-PENDING { background: #92400e; color: #fde68a; }
+    .status-COMPLETED { background: #064e3b; color: #6ee7b7; }
+    .status-FAILED { background: #7f1d1d; color: #fca5a5; }
+    .status-TIMEOUT { background: #1e1b4b; color: #c4b5fd; }
+    .log { background: #0f172a; border-radius: 8px; padding: 1rem; font-family: monospace; font-size: 0.8rem; max-height: 240px; overflow-y: auto; }
+    .log-entry { margin-bottom: 0.4rem; color: #64748b; }
+    .log-entry .time { color: #475569; }
+    .log-entry .msg { color: #94a3b8; }
+    .log-entry.ok .msg { color: #34d399; }
+    .log-entry.err .msg { color: #f87171; }
+    .payment-list { display: flex; flex-direction: column; gap: 0.5rem; }
+    .payment-item { background: #0f172a; border-radius: 8px; padding: 0.75rem 1rem; display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; }
+    .payment-item .ref { font-family: monospace; color: #38bdf8; }
+    .payment-item .amount { color: #e2e8f0; }
+    .token-display { font-family: monospace; font-size: 0.75rem; color: #64748b; word-break: break-all; margin-top: 0.5rem; }
+    .refresh-hint { font-size: 0.75rem; color: #475569; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1>Stable Settlement Demo</h1>
+  <p class="subtitle">Stablecoin 기반 실시간 결제 · 정산 시스템 | <a href="/swagger-ui.html" style="color:#38bdf8">Swagger UI</a></p>
+
+  <!-- Token -->
+  <div class="card">
+    <h2>1. JWT 토큰 발급</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label>User ID</label>
+        <select id="tokenUserId">
+          <option value="1">User 1 (1,000 USDT)</option>
+          <option value="2">User 2 (5,000 USDT)</option>
+        </select>
+      </div>
+      <button class="btn-primary" onclick="getToken()">토큰 발급</button>
+    </div>
+    <div class="token-display" id="tokenDisplay">-</div>
+  </div>
+
+  <!-- Balance -->
+  <div class="card">
+    <h2>2. 잔액 현황 <span class="refresh-hint" id="refreshHint"></span></h2>
+    <div class="balance-row">
+      <div class="balance-box">
+        <div class="label">User 1 가용잔액</div>
+        <div class="value available" id="bal1Available">-</div>
+      </div>
+      <div class="balance-box">
+        <div class="label">User 1 가예약</div>
+        <div class="value held" id="bal1Held">-</div>
+      </div>
+      <div class="balance-box">
+        <div class="label">User 2 가용잔액</div>
+        <div class="value available" id="bal2Available">-</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Payment -->
+  <div class="card">
+    <h2>3. 결제 요청</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Reference</label>
+        <input id="payRef" value="PAY-001" style="width:120px">
+      </div>
+      <div class="form-group">
+        <label>Sender</label>
+        <select id="paySender">
+          <option value="1">User 1</option>
+          <option value="2">User 2</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Receiver</label>
+        <select id="payReceiver">
+          <option value="2">User 2</option>
+          <option value="1">User 1</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Amount (USDT)</label>
+        <input id="payAmount" value="100.00" style="width:100px">
+      </div>
+      <button class="btn-primary" onclick="pay()" id="payBtn">결제 요청</button>
+    </div>
+  </div>
+
+  <!-- Payment List -->
+  <div class="card">
+    <h2>4. 결제 현황</h2>
+    <div class="payment-list" id="paymentList"><div style="color:#475569;font-size:0.85rem">결제 요청 후 여기에 표시됩니다.</div></div>
+  </div>
+
+  <!-- Log -->
+  <div class="card">
+    <h2>로그</h2>
+    <div class="log" id="log"></div>
+  </div>
+</div>
+
+<script>
+  let token = null;
+  const payments = {}; // ref -> { status, intervalId }
+
+  function log(msg, type = '') {
+    const el = document.getElementById('log');
+    const time = new Date().toLocaleTimeString();
+    const entry = document.createElement('div');
+    entry.className = `log-entry ${type}`;
+    entry.innerHTML = `<span class="time">[${time}]</span> <span class="msg">${msg}</span>`;
+    el.prepend(entry);
+  }
+
+  async function getToken() {
+    const userId = document.getElementById('tokenUserId').value;
+    try {
+      const res = await fetch(`/api/v1/auth/token?userId=${userId}`, { method: 'POST' });
+      const json = await res.json();
+      token = json.data.token;
+      document.getElementById('tokenDisplay').textContent = token.substring(0, 60) + '...';
+      log(`User ${userId} 토큰 발급 완료`, 'ok');
+      refreshBalances();
+    } catch (e) {
+      log('토큰 발급 실패: ' + e.message, 'err');
+    }
+  }
+
+  async function fetchBalance(userId) {
+    if (!token) return null;
+    const res = await fetch(`/api/v1/balances/${userId}`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json.data;
+  }
+
+  async function refreshBalances() {
+    const [b1, b2] = await Promise.all([fetchBalance(1), fetchBalance(2)]);
+    if (b1) {
+      document.getElementById('bal1Available').textContent = b1.availableBalance + ' USDT';
+      document.getElementById('bal1Held').textContent = b1.heldAmount + ' USDT';
+    }
+    if (b2) {
+      document.getElementById('bal2Available').textContent = b2.availableBalance + ' USDT';
+    }
+  }
+
+  async function pay() {
+    if (!token) { log('먼저 토큰을 발급하세요.', 'err'); return; }
+    const ref = document.getElementById('payRef').value;
+    const sender = parseInt(document.getElementById('paySender').value);
+    const receiver = parseInt(document.getElementById('payReceiver').value);
+    const amount = document.getElementById('payAmount').value;
+    if (sender === receiver) { log('자기 자신에게 송금할 수 없습니다.', 'err'); return; }
+
+    document.getElementById('payBtn').disabled = true;
+    try {
+      const res = await fetch('/api/v1/payments', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentReference: ref, senderId: sender, receiverId: receiver, amount, currency: 'USDT' })
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        log(`결제 실패 (${res.status}): ${JSON.stringify(json.error || json)}`, 'err');
+        return;
+      }
+      log(`결제 접수 → ${ref} PENDING`, 'ok');
+      addPaymentItem(ref, 'PENDING');
+      refreshBalances();
+      pollPayment(ref);
+
+      // Auto-increment reference number
+      const match = ref.match(/^(.*?)(\d+)$/);
+      if (match) {
+        document.getElementById('payRef').value = match[1] + (parseInt(match[2]) + 1);
+      }
+    } catch (e) {
+      log('결제 요청 오류: ' + e.message, 'err');
+    } finally {
+      document.getElementById('payBtn').disabled = false;
+    }
+  }
+
+  function addPaymentItem(ref, status) {
+    const list = document.getElementById('paymentList');
+    if (list.querySelector('[data-ref="' + ref + '"]')) return;
+    const item = document.createElement('div');
+    item.className = 'payment-item';
+    item.dataset.ref = ref;
+    item.innerHTML = `<span class="ref">${ref}</span><span class="status-badge status-${status}" id="status-${ref}">${status}</span>`;
+    if (list.children.length === 1 && list.children[0].tagName !== 'DIV'.toUpperCase() === false) {
+      list.innerHTML = '';
+    }
+    // Clear placeholder text if present
+    if (list.firstChild && list.firstChild.nodeType === 3) list.firstChild.remove();
+    const placeholder = list.querySelector('div:not(.payment-item)');
+    if (placeholder) placeholder.remove();
+    list.prepend(item);
+  }
+
+  function updatePaymentStatus(ref, status) {
+    const badge = document.getElementById('status-' + ref);
+    if (badge) {
+      badge.className = 'status-badge status-' + status;
+      badge.textContent = status;
+    }
+  }
+
+  function pollPayment(ref) {
+    const id = setInterval(async () => {
+      if (!token) return;
+      try {
+        const res = await fetch(`/api/v1/payments/${ref}`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const status = json.data?.status;
+        if (!status) return;
+        updatePaymentStatus(ref, status);
+        if (status !== 'PENDING') {
+          clearInterval(id);
+          log(`${ref} → ${status}`, status === 'COMPLETED' ? 'ok' : 'err');
+          refreshBalances();
+        }
+      } catch (_) {}
+    }, 1000);
+    payments[ref] = id;
+  }
+
+  // Auto-refresh balances every 5 seconds if token exists
+  setInterval(() => { if (token) refreshBalances(); }, 5000);
+
+  // Update refresh hint
+  setInterval(() => {
+    if (token) {
+      document.getElementById('refreshHint').textContent = '(5초마다 자동 갱신)';
+    }
+  }, 1000);
+</script>
+</body>
+</html>

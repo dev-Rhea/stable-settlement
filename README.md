@@ -1,5 +1,49 @@
 # Stable Settlement
 
+> **기본 브랜치는 `dev`입니다.** `main`은 과거 스냅샷으로 최신 코드가 아닙니다.
+
+## 빠른 실행
+
+```bash
+cp .env.example .env
+docker compose up -d
+# → http://localhost:8080/swagger-ui.html  (API 문서)
+# → http://localhost:8080/demo.html        (데모 콘솔)
+```
+
+### 데모 시나리오
+
+Mock PG는 90% 확률로 승인하므로 간헐적으로 `FAILED`가 나올 수 있습니다.
+
+```bash
+# 1. 토큰 발급 (dev 프로필에서만 활성화)
+curl -X POST "http://localhost:8080/api/v1/auth/token?userId=1"
+# → {"data":{"token":"eyJ..."}}
+
+# 2. 결제 요청 (202 Accepted, PENDING)
+curl -X POST http://localhost:8080/api/v1/payments \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"paymentReference":"PAY-001","senderId":1,"receiverId":2,"amount":"100.00","currency":"USDT"}'
+
+# 3. 잔액 조회 → heldAmount: 100
+curl http://localhost:8080/api/v1/balances/1 \
+  -H "Authorization: Bearer <TOKEN>"
+
+# 4. 몇 초 뒤 상태 조회 → COMPLETED 또는 FAILED
+curl http://localhost:8080/api/v1/payments/PAY-001 \
+  -H "Authorization: Bearer <TOKEN>"
+
+# 5. 잔액 재조회 → 승인이면 balance 차감, 거절이면 heldAmount 해제
+curl http://localhost:8080/api/v1/balances/1 \
+  -H "Authorization: Bearer <TOKEN>"
+
+# 6. 대사 배치 실행
+docker compose --profile batch run --rm reconciliation-batch --reconciliationDate=$(date +%Y-%m-%d)
+```
+
+---
+
 Stablecoin 기반 실시간 결제 및 정산 시스템. Spring Boot 결제 서비스가 외부 PG의 비동기 승인을 거쳐 트랜잭션을 처리하고, Kafka를 통해 Python 정산 프로세서로 이벤트를 전달하여 수수료 계산 및 DW 집계를 수행한다. 그리고 내부 원장과 PG 외부 원장의 불일치를 Spring Batch 대사(Reconciliation) 배치가 매일 검증한다.
 
 ## Architecture
@@ -122,11 +166,14 @@ stable-settlement/
 ### 1. Infrastructure
 
 ```bash
+cp .env.example .env   # 최초 1회
 docker compose up -d
 ```
 
 MySQL, Redis, Kafka, LocalStack(KMS), Payment Service, Mock PG Server, Settlement Processor가 기동된다.
 대사 배치는 상시 서비스가 아니므로 `batch` 프로필로 분리되어 있다.
+
+> Docker로 실행했다면 아래 2~5번은 로컬에서 직접 실행할 때만 필요합니다.
 
 ### 2. Payment Service (Java)
 
@@ -518,6 +565,13 @@ docker compose --profile batch run --rm reconciliation-batch --reconciliationDat
 | mock-pg-server | (custom build) | 8081 | Mock PG 서버 |
 | settlement-processor | (custom build) | - | Python 정산 프로세서 |
 | reconciliation-batch | (custom build) | - | 대사 배치 (`batch` 프로필, 1회성) |
+
+## 알려진 한계
+
+- **TIMEOUT 이후 도착한 승인 콜백**: TIMEOUT으로 확정된 뒤 PG에서 승인 콜백이 도착하면 무시된다. 해당 건은 대사에서 `EXTERNAL_ONLY`로 탐지되어 운영 알림으로 남는다. 잔액 보정 및 재처리 로직은 구현 범위 밖이다.
+- **외부 원장 적재 성능**: 대사 배치의 외부 원장 적재 Step이 건별 INSERT를 사용하므로(`rewriteBatchedStatements` 미적용) Job 전체 개선 폭이 제한된다.
+- **실측 환경**: 모든 성능 수치는 로컬 Docker 기준이며 실제 PG 운영 실적이 아니다.
+- **잔액 충전 API 없음**: 데모용 초기 잔액은 `dev` 프로필 시드 데이터(user 1: 1,000 USDT, user 2: 5,000 USDT)로만 제공된다.
 
 ## Project Phases
 

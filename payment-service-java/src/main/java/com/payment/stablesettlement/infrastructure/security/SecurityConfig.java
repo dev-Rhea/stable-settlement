@@ -33,6 +33,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers("/actuator/**").permitAll()
                         .requestMatchers("/internal/**").permitAll()
+                        .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
+                        .requestMatchers("/demo.html").permitAll()
                         .anyRequest().authenticated()
                 )
                 // 토큰이 없거나 유효하지 않은 요청은 403이 아니라 401로 응답한다(권한 부족과 구분).
