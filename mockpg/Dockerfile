@@ -1,4 +1,4 @@
-FROM eclipse-temurin:17-jdk-alpine AS build
+FROM eclipse-temurin:17-jdk-jammy AS build
 
 WORKDIR /workspace
 
@@ -13,9 +13,9 @@ COPY mockpg/src mockpg/src
 
 RUN chmod +x gradlew && ./gradlew :mockpg:bootJar -x test --no-daemon
 
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:17-jre-jammy
 
-RUN adduser -D -s /bin/false appuser
+RUN useradd -r -s /bin/false appuser
 
 WORKDIR /app
 
