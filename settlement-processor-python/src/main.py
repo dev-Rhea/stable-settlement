@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -47,6 +48,24 @@ def main() -> None:
         logger.info("KMS encryption enabled (region=%s)", settings.aws_region)
     else:
         logger.info("KMS encryption disabled")
+
+    if settings.analysis_enabled:
+        from src.reconciliation_analyzer import ReconciliationAnalyzer
+        from src.reconciliation_consumer import ReconciliationEventConsumer
+
+        analyzer = ReconciliationAnalyzer(api_key=settings.anthropic_api_key)
+        recon_consumer = ReconciliationEventConsumer(settings, analyzer)
+        recon_thread = threading.Thread(
+            target=recon_consumer.start, name="recon-analyzer", daemon=True
+        )
+        recon_thread.start()
+        logger.info(
+            "Reconciliation LLM analyzer started (topic=%s, window=%ds)",
+            settings.reconciliation_topic,
+            settings.analysis_batch_window_seconds,
+        )
+    else:
+        logger.info("Reconciliation LLM analysis disabled (set RECONCILIATION_ANALYSIS_ENABLED=true and ANTHROPIC_API_KEY)")
 
     consumer = PaymentEventConsumer(
         settings, settlement_engine, data_cleanser, merchant_data_service

@@ -13,6 +13,7 @@ dependencies = [
     "cryptography",
     "python-dotenv",
     "boto3>=1.35.0",
+    "anthropic>=0.40.0",
 ]
 
 [project.optional-dependencies]

@@ -222,6 +222,10 @@ services:
       # LocalStack dummy credentials (not real AWS keys)
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
+      # Reconciliation LLM analysis (optional — set ANTHROPIC_API_KEY in .env to enable)
+      RECONCILIATION_ANALYSIS_ENABLED: ${RECONCILIATION_ANALYSIS_ENABLED:-false}
+      RECONCILIATION_TOPIC: ${RECONCILIATION_TOPIC:-reconciliation-events}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     read_only: true
     tmpfs:
       - /tmp
