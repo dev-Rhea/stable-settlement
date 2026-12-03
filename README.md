@@ -40,6 +40,50 @@ curl http://localhost:8080/api/v1/balances/1 \
 docker compose --profile batch run --rm reconciliation-batch --reconciliationDate=$(date +%Y-%m-%d)
 ```
 
+### LLM 대사 불일치 분석 (선택)
+
+대사 배치 실행 후 불일치 건에 대해 Claude가 근본 원인·심각도·조치 방안을 자연어로 분석한다.
+
+**활성화 방법**: `.env`에 아래 두 줄 추가 후 settlement-processor 재시작
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-...
+RECONCILIATION_ANALYSIS_ENABLED=true
+```
+
+```bash
+docker compose up -d --build settlement-processor
+```
+
+**동작 방식**
+
+```
+대사 배치 → Kafka: reconciliation-events
+  → ReconciliationEventConsumer (settlement-processor)
+      동일 날짜 불일치를 30초 윈도우로 배치 수집
+      → Claude Haiku API 호출
+      → settlement-processor 로그에 분석 결과 출력
+```
+
+**출력 예시** (`docker compose logs -f settlement-processor`)
+
+```
+=== Reconciliation Analysis [2026-12-04] ===
+EXTERNAL_ONLY 3건은 PG 콜백 유실 가능성이 높습니다.
+Severity: High
+권장 조치: PgPendingReconciler 로그에서 해당 pgTransactionId 재조회 결과 확인 후
+내부 원장 수동 보정 또는 환불 처리 검토
+```
+
+**환경변수**
+
+| 변수 | 기본값 | 설명 |
+|------|--------|------|
+| `ANTHROPIC_API_KEY` | (없음) | Claude API 키. 없으면 분석 비활성화 |
+| `RECONCILIATION_ANALYSIS_ENABLED` | `false` | `true`로 설정해야 활성화 |
+| `RECONCILIATION_TOPIC` | `reconciliation-events` | 구독할 Kafka 토픽 |
+| `ANALYSIS_BATCH_WINDOW_SECONDS` | `30` | 같은 날짜 메시지 수집 대기 시간(초) |
+
 ---
 
 Stablecoin 기반 실시간 결제 및 정산 시스템. Spring Boot 결제 서비스가 외부 PG의 비동기 승인을 거쳐 트랜잭션을 처리하고, Kafka를 통해 Python 정산 프로세서로 이벤트를 전달하여 수수료 계산 및 DW 집계를 수행한다. 그리고 내부 원장과 PG 외부 원장의 불일치를 Spring Batch 대사(Reconciliation) 배치가 매일 검증한다.
