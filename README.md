@@ -1,7 +1,5 @@
 # Stable Settlement
 
-> **기본 브랜치는 `dev`입니다.** `main`은 과거 스냅샷으로 최신 코드가 아닙니다.
-
 ## 빠른 실행
 
 ```bash
