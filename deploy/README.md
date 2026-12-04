@@ -131,6 +131,21 @@ cd /opt/stable-settlement
 - 운영에서는 `latest` 대신 `sha-` 태그로 배포하는 것을 권장한다 (어떤 버전이 떠 있는지 항상 명확).
 - `--wait` 로 헬스체크 통과까지 기다리며, 실패하면 0 이 아닌 코드로 종료한다.
 
+## 5-1. 가맹점 수수료 정책 입력
+
+정산은 가맹점(결제의 `receiverId`)별 수수료 정책이 있어야 동작한다. `dev` 프로파일은 데모 가맹점 1, 2 에
+2.5% 정책을 자동으로 넣지만, `prod` 는 직접 입력해야 한다. `sql/seed-fee-policy.sql` 을 수정해 실행한다.
+
+```bash
+set -a; . ./.env.prod; set +a
+docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" ss-mysql mysql -uroot "$MYSQL_DATABASE" < sql/seed-fee-policy.sql
+```
+
+- `PERCENTAGE` 의 `fee_value` 는 비율이다 (2.5% = `0.025`). 1 을 넘으면 DB CHECK 제약이 거부한다.
+  - CHECK 제약은 테이블이 새로 만들어질 때만 붙는다. 이 변경 전에 만든 DB 는 `sql/seed-fee-policy.sql` 하단의 ALTER 문을 한 번 실행한다
+    (적용하지 않아도 settlement-processor 가 정산 전에 정책을 검증해 거부한다).
+- 수수료가 결제 금액보다 크면(고정 수수료, 최소 수수료 등) 결제 금액으로 제한되어 정산액은 0 이 된다.
+
 ## 6. 운영 명령
 
 ```bash

@@ -50,7 +50,14 @@ CREATE TABLE IF NOT EXISTS merchant_fee_policy (
     max_fee        DECIMAL(20, 2),
     effective_from DATE NOT NULL,
     effective_to   DATE,
-    UNIQUE KEY uk_merchant_currency_effective (merchant_id, currency, effective_from)
+    UNIQUE KEY uk_merchant_currency_effective (merchant_id, currency, effective_from),
+    -- fee_value 는 PERCENTAGE 일 때 비율(2.5% = 0.025), FIXED 일 때 금액이다.
+    CONSTRAINT chk_fee_policy_type CHECK (fee_type IN ('PERCENTAGE', 'FIXED')),
+    CONSTRAINT chk_fee_policy_value CHECK (fee_value >= 0 AND (fee_type <> 'PERCENTAGE' OR fee_value <= 1)),
+    CONSTRAINT chk_fee_policy_bounds CHECK (
+        (min_fee IS NULL OR min_fee >= 0)
+        AND (max_fee IS NULL OR max_fee >= 0)
+        AND (min_fee IS NULL OR max_fee IS NULL OR min_fee <= max_fee))
 );
 
 CREATE TABLE IF NOT EXISTS settlement_detail (
