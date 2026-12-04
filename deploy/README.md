@@ -46,13 +46,22 @@ systemd timer: 09:30 KST(00:30 UTC) 대사 배치(run --rm), 04:00 KST MySQL 백
 콘솔 → KMS → 고객 관리형 키 생성 (대칭, 암호화/복호화) → 별칭 `stable-settlement-key`.
 키 ID 를 기록해 둔다.
 
-### 1-2. 백업용 S3 버킷
+### 1-2. 백업용 S3 버킷 (선택)
 - 퍼블릭 액세스 차단 ON, 기본 암호화 ON
 - Lifecycle 규칙: `mysql/` 접두사 객체 30일 후 삭제
 
+서비스 실행에 S3 는 필요하지 않다. 외부 백업을 생략하는 데모 환경에서는 버킷을 만들지 않고,
+bootstrap 실행 후 아래 명령으로 백업 타이머를 끈다. bootstrap 을 다시 실행하면 타이머가 켜지므로 다시 끈다.
+이 경우 서버·디스크 유실 시 복구할 외부 백업은 없다.
+
+```bash
+sudo systemctl disable --now mysql-backup.timer
+```
+
 ### 1-3. IAM Role (EC2 용)
 `iam/ec2-instance-policy.json` 의 `<ACCOUNT_ID>`, `<KMS_KEY_ID>`, `<BACKUP_BUCKET>` 을 채워 정책을 만들고,
-EC2 신뢰 관계를 가진 Role 에 연결한다. SSM 접속을 쓰려면 `AmazonSSMManagedInstanceCore` 도 함께 붙인다.
+EC2 신뢰 관계를 가진 Role 에 연결한다. S3 백업을 생략하면 `MysqlBackupUpload` 문장을 제거해 KMS 키 1개의 권한만 부여한다.
+실제 리전이 서울이 아니면 KMS ARN 의 리전도 맞춘다. SSM 접속을 쓰려면 `AmazonSSMManagedInstanceCore` 도 함께 붙인다.
 
 > 액세스 키를 `.env.prod` 에 넣지 않는다. 컨테이너 안의 AWS SDK 가 인스턴스 Role 자격증명을 자동으로 사용한다.
 
@@ -62,6 +71,7 @@ EC2 신뢰 관계를 가진 Role 에 연결한다. SSM 접속을 쓰려면 `Amaz
 - 스토리지: gp3 30GB
 - IAM 인스턴스 프로파일: 1-3 의 Role
 - 보안 그룹 인바운드: 80, 443 (0.0.0.0/0), 22 (**내 IP 만**) — SSM 을 쓰면 22 도 닫는다
+- CPU 크레딧은 비용 상한이 중요하면 `standard` 로 둔다. `unlimited` 는 크레딧이 부족할 때 추가 CPU 요금이 발생할 수 있다.
 - 고급 세부 정보 → 메타데이터: **IMDSv2 필수, 홉 제한 2**
   - 홉 제한이 1(기본값)이면 Docker 컨테이너가 인스턴스 Role 자격증명을 받지 못해 KMS 호출이 실패한다.
   - 이미 만든 인스턴스는:
