@@ -190,7 +190,7 @@ Caddy 가 Let's Encrypt 인증서를 자동 발급한다. 보안 그룹에서 80
   결제 참조번호·금액·예외 메시지가 보이므로 **데모 계정과 다른 계정**을 쓰고 공유하지 않는다 (비워 두면 닫힘).
   인증 전에 IP 별 분당 30회로 제한된다 (`ADMIN_RATE_LIMIT_PER_MINUTE`).
   LLM 분석 결과를 보려면 `.env.prod` 에 `RECONCILIATION_ANALYSIS_ENABLED=true` 와 `ANTHROPIC_API_KEY` 를 설정하고,
-  대사 배치가 한 번 돌아야 한다 (`./scripts/run-reconciliation.sh <날짜>` 로 즉시 실행 가능).
+  불일치가 있는 대사가 한 번 돌아야 한다 (`./scripts/run-reconciliation.sh <날짜>` 로 즉시 실행 가능, 같은 날짜도 다시 실행된다).
 - Basic Auth 계정을 포트폴리오에 함께 적으면 누구나 데모 결제를 할 수 있다. 실제 돈이 오가지 않는 데모용임을 전제로 공유한다.
 
 ## 5-1. 가맹점 수수료 정책 입력
@@ -233,10 +233,16 @@ $C ps                                   # 상태
 $C logs -f --tail=200 payment-service   # 로그
 docker stats --no-stream                # 메모리 사용량
 systemctl list-timers | grep -E 'reconciliation|mysql-backup'
-sudo systemctl start reconciliation-batch.service   # 대사 배치 수동 실행 (UTC 기준 어제)
-./scripts/run-reconciliation.sh 2026-12-01          # 특정 날짜 재대사
+sudo systemctl start reconciliation-batch.service   # 정기 대사 즉시 실행 (UTC 기준 어제, 실패 시 이어서 실행)
+./scripts/run-reconciliation.sh 2026-12-01          # 특정 날짜 수동 대사 (매번 새로 실행)
+./scripts/run-reconciliation.sh 2026-12-01 --resume # 실패한 정기 대사를 실패한 단계부터 이어서
 sudo systemctl start mysql-backup.service           # 백업 수동 실행
 ```
+
+- 정기 실행(`trigger=scheduled`)과 수동 실행(`trigger=manual-<시각>`)은 Spring Batch 파라미터가 달라 서로 막지 않는다.
+  오늘 날짜를 미리 수동 대사해도 다음 날 00:30 UTC 정기 실행이 하루치 전체를 다시 대사한다.
+- 수동 실행은 같은 날짜라도 매번 새로 대사한다. 대사 결과·운영 알림은 중복 저장되지 않고,
+  불일치 이벤트가 다시 발행되어 LLM 분석이 새로 남는다.
 
 ### 백업 복구
 
