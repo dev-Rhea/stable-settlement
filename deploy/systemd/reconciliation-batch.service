@@ -1,0 +1,11 @@
+[Unit]
+Description=stable-settlement daily reconciliation batch
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=__APP_USER__
+WorkingDirectory=__APP_DIR__
+ExecStart=__APP_DIR__/scripts/run-reconciliation.sh
+TimeoutStartSec=1800

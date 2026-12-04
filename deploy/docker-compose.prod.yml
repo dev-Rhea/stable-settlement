@@ -1,0 +1,277 @@
+# 운영(EC2 단일 인스턴스) 배포용 Compose 파일.
+# - 이미지는 서버에서 빌드하지 않고 GHCR 에서 pull 한다 (.github/workflows/build-images.yml).
+# - 외부에 열리는 포트는 Caddy(80/443) 하나뿐이다. 나머지는 모두 내부 네트워크 전용.
+# - KMS 는 LocalStack 대신 실제 AWS KMS 를 쓰며, 자격증명은 EC2 인스턴스 Role(IMDSv2)로 받는다.
+#
+# 실행: docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-jvm-env: &jvm-env
+  # 힙은 컨테이너 한도의 55%. 나머지는 메타스페이스·코드캐시·Netty 다이렉트 버퍼·스레드 스택 몫이다.
+  # (힙 비율을 너무 높이면 JVM OOM 이 아니라 커널 OOM-kill 로 로그 없이 재시작 루프에 빠진다.)
+  # 타임존은 UTC 유지: settlement-processor(Python)가 UTC 로 저장하므로 DB 시각 기준을 맞춘다.
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=55 -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=64m -XX:MaxDirectMemorySize=64m -Xss512k -XX:+ExitOnOutOfMemoryError"
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: ss-caddy
+    restart: unless-stopped
+    depends_on:
+      payment-service:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+      DEMO_AUTH_USER: ${DEMO_AUTH_USER:?DEMO_AUTH_USER is required}
+      DEMO_AUTH_HASH: ${DEMO_AUTH_HASH:?DEMO_AUTH_HASH is required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    logging: *default-logging
+
+  mysql:
+    image: mysql:8.0
+    container_name: ss-mysql
+    restart: unless-stopped
+    command:
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=100
+      - --performance-schema=OFF
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-stable_settlement}
+      MYSQL_USER: ${MYSQL_USER:?MYSQL_USER is required}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          memory: 640M
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: ss-redis
+    restart: unless-stopped
+    # 레이트리밋·분산락 용도라 영속화가 필요 없다. maxmemory 로 한도 초과 시 OOM 대신 축출.
+    command: >
+      redis-server --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      --maxmemory 96mb --maxmemory-policy volatile-lru --save "" --appendonly no
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    read_only: true
+    tmpfs:
+      - /data
+    networks:
+      - cache
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  kafka:
+    image: apache/kafka:3.8.1
+    container_name: ss-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,INTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      # PLAINTEXT(9092)는 컨테이너 내부 헬스체크 전용. 호스트로 포트를 publish 하지 않는다.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # 기본값(/tmp/kraft-combined-logs)은 재생성 시 사라지므로 볼륨 경로로 옮긴다.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_RETENTION_BYTES: 1073741824
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx256m"
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?KAFKA_CLUSTER_ID is required}
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+
+  payment-service:
+    image: ${IMAGE_REGISTRY:?IMAGE_REGISTRY is required}/payment-service:${IMAGE_TAG:-latest}
+    container_name: ss-payment
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      mock-pg-server:
+        condition: service_started
+    environment:
+      <<: *jvm-env
+      # 같은 호스트 내부 브리지 네트워크 통신이라 TLS 를 쓰지 않는다. DB 를 RDS 로 분리하면 useSSL=true 로 바꿀 것.
+      DB_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-stable_settlement}?useSSL=false&allowPublicKeyRetrieval=true
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KMS_ENABLED: "true"
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      AWS_KMS_KEY_ID: ${AWS_KMS_KEY_ID:?AWS_KMS_KEY_ID is required}
+      AWS_KMS_ENDPOINT: ""
+      MOCK_PG_BASE_URL: http://mock-pg-server:8081
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:?SPRING_PROFILES_ACTIVE is required}
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - edge
+      - data
+      - cache
+    deploy:
+      resources:
+        limits:
+          memory: 640M
+    healthcheck:
+      # JRE 이미지에 curl 이 없어 bash 의 /dev/tcp 로 health 엔드포인트를 확인한다.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    logging: *default-logging
+
+  mock-pg-server:
+    image: ${IMAGE_REGISTRY}/mock-pg-server:${IMAGE_TAG:-latest}
+    container_name: ss-mock-pg
+    restart: unless-stopped
+    environment:
+      <<: *jvm-env
+      PAYMENT_SERVICE_CALLBACK_URL: http://payment-service:8080/internal/pg-callback
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          memory: 320M
+    logging: *default-logging
+
+  settlement-processor:
+    image: ${IMAGE_REGISTRY}/settlement-processor:${IMAGE_TAG:-latest}
+    container_name: ss-settlement
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      DB_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-stable_settlement}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KMS_ENABLED: "true"
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      AWS_KMS_KEY_ID: ${AWS_KMS_KEY_ID}
+      RECONCILIATION_ANALYSIS_ENABLED: ${RECONCILIATION_ANALYSIS_ENABLED:-false}
+      RECONCILIATION_TOPIC: ${RECONCILIATION_TOPIC:-reconciliation-events}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging: *default-logging
+
+  # 상주시키지 않고 systemd 타이머가 매일 1회 `docker compose run --rm` 으로 실행한다 (메모리 절약).
+  reconciliation-batch:
+    image: ${IMAGE_REGISTRY}/reconciliation-batch:${IMAGE_TAG:-latest}
+    container_name: ss-reconciliation
+    profiles:
+      - batch
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *jvm-env
+      DB_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-stable_settlement}?useSSL=false&allowPublicKeyRetrieval=true
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      MOCK_PG_BASE_URL: http://mock-pg-server:8081
+      BATCH_JOB_NAME: ${BATCH_JOB_NAME:-dailyReconciliationJob}
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    restart: "no"
+    logging: *default-logging
+
+volumes:
+  mysql-data:
+  kafka-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  edge:
+  data:
+  cache:

@@ -1,0 +1,9 @@
+[Unit]
+Description=Run reconciliation batch daily at 02:30 KST
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Seoul
+Persistent=true
+
+[Install]
+WantedBy=timers.target

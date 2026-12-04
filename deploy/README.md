@@ -1,0 +1,164 @@
+# AWS EC2 단일 인스턴스 배포 가이드
+
+로컬 `docker-compose.yml` 구성을 EC2 한 대에 그대로 올리는 방식이다.
+관리형 서비스(RDS·ElastiCache·MSK) 대비 비용이 1/5 이하이며, 다음 장치로 안정성을 확보한다.
+
+| 위험 | 대응 |
+|---|---|
+| 인스턴스 하드웨어 장애 | EC2 자동 복구(CloudWatch 상태 검사 알람) + Elastic IP |
+| 컨테이너 크래시 / 재부팅 | `restart: unless-stopped`, 헬스체크 기반 `depends_on` |
+| 메모리 부족(OOM) | 컨테이너별 메모리 한도, JVM 힙 55% + 비힙 영역 상한, Redis `maxmemory`, swap 2GB |
+| 디스크 가득 참 | Docker 로그 로테이션, Kafka 보존 기간 7일 / 1GB |
+| 데이터 유실 | 매일 `mysqldump` → S3, EBS 일일 스냅샷(DLM) |
+| 잘못된 배포 | 커밋 SHA 태그로 즉시 롤백 (`deploy.sh sha-xxxxxxx`) |
+| 외부 공격면 | 80/443 만 개방, `/internal/**`·actuator(health 제외) 차단, 토큰 발급 API Basic Auth, KMS 는 IAM Role 로 접근 |
+
+## 아키텍처
+
+```
+Internet ──443──▶ Caddy (TLS 자동) ──▶ payment-service ──┬─ MySQL
+                                                       ├─ Redis
+                                                       ├─ Kafka ──▶ settlement-processor
+                                                       └─ mock-pg-server
+                          AWS KMS ◀── IAM Role (IMDSv2) ┘
+systemd timer: 02:30 대사 배치(run --rm), 04:00 MySQL 백업 → S3
+```
+
+## 예상 비용 (서울 리전, 온디맨드 기준 대략치 — 결제 전 AWS 요금 계산기로 확인)
+
+| 항목 | 사양 | 월 |
+|---|---|---|
+| EC2 | t4g.medium (2 vCPU / 4GB, ARM) | 약 $25 |
+| EBS | gp3 30GB | 약 $3 |
+| Elastic IP | 퍼블릭 IPv4 | 약 $3.6 |
+| EBS 스냅샷 / S3 백업 | 7일 보관 | $1 미만 |
+| KMS | 키 1개 + 요청 | 약 $1 |
+| **합계** | | **약 $33** |
+
+1년 이상 운영한다면 Savings Plan(1년, 선결제 없음)으로 EC2 비용을 약 30% 줄일 수 있다.
+트래픽이 늘어 메모리가 부족해지면 t4g.large(8GB)로 인스턴스 타입만 바꾸면 된다.
+
+---
+
+## 1. AWS 리소스 준비 (최초 1회)
+
+### 1-1. KMS 키
+콘솔 → KMS → 고객 관리형 키 생성 (대칭, 암호화/복호화) → 별칭 `stable-settlement-key`.
+키 ID 를 기록해 둔다.
+
+### 1-2. 백업용 S3 버킷
+- 퍼블릭 액세스 차단 ON, 기본 암호화 ON
+- Lifecycle 규칙: `mysql/` 접두사 객체 30일 후 삭제
+
+### 1-3. IAM Role (EC2 용)
+`iam/ec2-instance-policy.json` 의 `<ACCOUNT_ID>`, `<KMS_KEY_ID>`, `<BACKUP_BUCKET>` 을 채워 정책을 만들고,
+EC2 신뢰 관계를 가진 Role 에 연결한다. SSM 접속을 쓰려면 `AmazonSSMManagedInstanceCore` 도 함께 붙인다.
+
+> 액세스 키를 `.env.prod` 에 넣지 않는다. 컨테이너 안의 AWS SDK 가 인스턴스 Role 자격증명을 자동으로 사용한다.
+
+### 1-4. EC2 인스턴스
+- AMI: **Ubuntu Server 24.04 LTS (arm64)**
+- 타입: **t4g.medium**
+- 스토리지: gp3 30GB
+- IAM 인스턴스 프로파일: 1-3 의 Role
+- 보안 그룹 인바운드: 80, 443 (0.0.0.0/0), 22 (**내 IP 만**) — SSM 을 쓰면 22 도 닫는다
+- 고급 세부 정보 → 메타데이터: **IMDSv2 필수, 홉 제한 2**
+  - 홉 제한이 1(기본값)이면 Docker 컨테이너가 인스턴스 Role 자격증명을 받지 못해 KMS 호출이 실패한다.
+  - 이미 만든 인스턴스는:
+    ```bash
+    aws ec2 modify-instance-metadata-options --instance-id <id> --http-tokens required --http-put-response-hop-limit 2
+    ```
+
+### 1-5. Elastic IP / 도메인
+- Elastic IP 를 할당해 인스턴스에 연결한다.
+- 도메인이 있으면 A 레코드를 EIP 로 지정한다. 없으면 `<EIP>.sslip.io` 를 그대로 도메인으로 쓸 수 있다.
+
+### 1-6. 자동 복구 / 스냅샷
+- CloudWatch 알람: 지표 `StatusCheckFailed_System` ≥ 1 (2회 연속) → 작업 "이 인스턴스 복구"
+- EC2 → 수명 주기 관리자(DLM): 해당 볼륨 일일 스냅샷, 7개 보관
+
+## 2. 서버 초기 설정
+
+로컬에서 `deploy/` 디렉터리만 서버로 복사한다 (저장소 전체 clone 불필요).
+
+```bash
+scp -r deploy ubuntu@<EIP>:~/
+ssh ubuntu@<EIP>
+sudo bash ~/deploy/scripts/ec2-bootstrap.sh
+exit   # docker 그룹 반영을 위해 재접속
+```
+
+`/opt/stable-settlement` 에 설치되고 대사 배치·백업 타이머가 등록된다.
+
+## 3. 환경 변수 작성
+
+```bash
+cd /opt/stable-settlement
+cp .env.prod.example .env.prod
+chmod 600 .env.prod
+vi .env.prod
+```
+
+- 비밀번호/시크릿: `openssl rand -base64 36 | tr -d '/+=' | cut -c1-40`
+- Kafka 클러스터 ID: `docker run --rm apache/kafka:3.8.1 /opt/kafka/bin/kafka-storage.sh random-uuid`
+- `SPRING_PROFILES_ACTIVE` 는 `.env.prod.example` 의 설명을 읽고 결정한다.
+  - `dev` 는 시드 잔액 계정과 토큰 발급 API 가 켜진다. 토큰 API 는 Caddy Basic Auth(`DEMO_AUTH_*`)로 보호되지만,
+    데모 계정 정보를 받은 사람은 누구나 임의 userId 로 결제할 수 있다는 점을 알고 공유한다.
+- Basic Auth 해시: `docker run --rm caddy:2.8-alpine caddy hash-password --plaintext '<비밀번호>'` (작은따옴표로 감싸 저장)
+
+## 4. 이미지 빌드 (GitHub Actions)
+
+`dev` 브랜치에 push 하면 `.github/workflows/build-images.yml` 이 테스트 후
+`ghcr.io/<owner>/stable-settlement/{payment-service,mock-pg-server,reconciliation-batch,settlement-processor}`
+이미지를 `sha-xxxxxxx` 태그로 올리고, 4개가 모두 성공했을 때만 `latest` 로 승격한다.
+
+저장소가 private 이면 GHCR 패키지도 private 이다. 서버에서 pull 하려면 `read:packages` 권한만 가진
+fine-grained / classic PAT 로 로그인한다.
+
+```bash
+echo "<PAT>" | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+## 5. 배포 / 롤백
+
+```bash
+cd /opt/stable-settlement
+./scripts/deploy.sh                # latest
+./scripts/deploy.sh sha-1a2b3c4    # 특정 버전 (롤백)
+```
+
+- 태그를 넘기면 `.env.prod` 의 `IMAGE_TAG` 가 갱신되어 대사 배치와 이후 재기동도 같은 버전을 쓴다.
+- 운영에서는 `latest` 대신 `sha-` 태그로 배포하는 것을 권장한다 (어떤 버전이 떠 있는지 항상 명확).
+- `--wait` 로 헬스체크 통과까지 기다리며, 실패하면 0 이 아닌 코드로 종료한다.
+
+## 6. 운영 명령
+
+```bash
+C="docker compose -f docker-compose.prod.yml --env-file .env.prod"
+$C ps                                   # 상태
+$C logs -f --tail=200 payment-service   # 로그
+docker stats --no-stream                # 메모리 사용량
+systemctl list-timers | grep -E 'reconciliation|mysql-backup'
+sudo systemctl start reconciliation-batch.service   # 대사 배치 수동 실행 (어제 날짜)
+./scripts/run-reconciliation.sh 2026-12-01          # 특정 날짜 재대사
+sudo systemctl start mysql-backup.service           # 백업 수동 실행
+```
+
+### 백업 복구
+
+인스턴스 Role 에는 업로드(`s3:PutObject`) 권한만 있다. 복구는 별도 관리자 자격증명으로 실행한다.
+
+```bash
+aws s3 cp s3://<BACKUP_BUCKET>/mysql/<file>.sql.gz - | gunzip \
+  | docker exec -i -e MYSQL_PWD="<root-password>" ss-mysql mysql -uroot stable_settlement
+```
+
+## 알려진 한계
+
+- 배치·백업 실패 시 알림이 없다. `journalctl -u reconciliation-batch -u mysql-backup` 로 확인하거나, 필요하면 systemd `OnFailure=` 에 알림 유닛을 연결한다.
+
+## 다음 단계 (트래픽이 늘었을 때)
+
+1. MySQL → RDS (Multi-AZ 는 비용 2배이므로 필요할 때만). `DB_URL` 을 `useSSL=true` 로 변경
+2. 인스턴스를 2대 이상으로 늘릴 때 ALB + Auto Scaling 으로 이전
+3. Kafka → MSK Serverless 또는 관리형 Kafka

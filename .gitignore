@@ -44,3 +44,5 @@ out/
 *.key
 *.p12
 *.jks
+.env.prod
+deploy/backups/
