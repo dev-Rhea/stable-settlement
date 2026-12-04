@@ -7,6 +7,11 @@ subprojects {
     group = 'com.payment'
     version = '0.0.1-SNAPSHOT'
 
+    // Boot 3.5의 마지막 BOM 이후 공개된 보안 패치를 같은 호환 계열에 적용한다.
+    ext['tomcat.version'] = '10.1.62'
+    ext['netty.version'] = '4.1.141.Final'
+    ext['jackson-bom.version'] = '2.21.9'
+
     apply plugin: 'java'
 
     java {
