@@ -21,7 +21,7 @@ Internet ──443──▶ Caddy (TLS 자동) ──▶ payment-service ──�
                                                        ├─ Kafka ──▶ settlement-processor
                                                        └─ mock-pg-server
                           AWS KMS ◀── IAM Role (IMDSv2) ┘
-systemd timer: 02:30 대사 배치(run --rm), 04:00 MySQL 백업 → S3
+systemd timer: 09:30 KST(00:30 UTC) 대사 배치(run --rm), 04:00 KST MySQL 백업 → S3
 ```
 
 ## 예상 비용 (서울 리전, 온디맨드 기준 대략치 — 결제 전 AWS 요금 계산기로 확인)
@@ -139,7 +139,7 @@ $C ps                                   # 상태
 $C logs -f --tail=200 payment-service   # 로그
 docker stats --no-stream                # 메모리 사용량
 systemctl list-timers | grep -E 'reconciliation|mysql-backup'
-sudo systemctl start reconciliation-batch.service   # 대사 배치 수동 실행 (어제 날짜)
+sudo systemctl start reconciliation-batch.service   # 대사 배치 수동 실행 (UTC 기준 어제)
 ./scripts/run-reconciliation.sh 2026-12-01          # 특정 날짜 재대사
 sudo systemctl start mysql-backup.service           # 백업 수동 실행
 ```
@@ -154,6 +154,8 @@ aws s3 cp s3://<BACKUP_BUCKET>/mysql/<file>.sql.gz - | gunzip \
 ```
 
 ## 알려진 한계
+
+- 모든 컨테이너는 UTC 로 시각을 기록하고, 대사 배치도 UTC 하루(KST 09:00~익일 09:00) 단위로 동작한다.
 
 - 배치·백업 실패 시 알림이 없다. `journalctl -u reconciliation-batch -u mysql-backup` 로 확인하거나, 필요하면 systemd `OnFailure=` 에 알림 유닛을 연결한다.
 

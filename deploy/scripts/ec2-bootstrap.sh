@@ -78,7 +78,6 @@ install_tools() {
   if ! command -v aws >/dev/null 2>&1; then
     snap install aws-cli --classic
   fi
-  timedatectl set-timezone Asia/Seoul
 }
 
 install_app_files() {

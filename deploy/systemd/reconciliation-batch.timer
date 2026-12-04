@@ -1,8 +1,8 @@
 [Unit]
-Description=Run reconciliation batch daily at 02:30 KST
+Description=Run reconciliation batch daily at 00:30 UTC (09:30 KST), after the UTC day closes
 
 [Timer]
-OnCalendar=*-*-* 02:30:00 Asia/Seoul
+OnCalendar=*-*-* 00:30:00 UTC
 Persistent=true
 
 [Install]
