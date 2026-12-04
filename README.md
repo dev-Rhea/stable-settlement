@@ -258,6 +258,26 @@ KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
 python -m src.main
 ```
 
+#### 정산 실패 이벤트 재처리
+
+수수료 정책이 없거나 잘못된 이벤트, 파싱할 수 없는 메시지는 버리지 않고 `settlement_failure` 테이블에
+`PENDING` 으로 남긴 뒤 오프셋을 커밋한다 (보관에 실패하면 커밋하지 않아 재전달된다).
+정책을 바로잡은 뒤 재처리한다.
+
+```bash
+python -m src.replay_failures --list        # 대기 목록
+python -m src.replay_failures --dry-run     # 재처리 대상 확인
+python -m src.replay_failures               # 재처리 (기본 100건, --limit 으로 조정)
+python -m src.replay_failures --id 12       # 한 건만
+python -m src.replay_failures --discard 12  # 재처리하지 않을 건 폐기
+```
+
+- 이미 정산된 건은 중복 정산 없이 `RESOLVED` 로 처리된다.
+- 여전히 실패하면 `retry_count` 가 늘고 `PENDING` 으로 남는다. 파싱 오류는 재처리 대상이 아니므로 확인 후 폐기한다.
+- 종료 코드: 0 모두 처리, 1 아직 실패하는 건 있음, 2 일시적 오류(DB 등) 또는 잘못된 인자
+- 재처리 시 수수료 정책과 일별 집계 날짜는 **재처리하는 날(UTC)** 기준으로 적용된다. 결제일과 날짜가 바뀌었다면 해당 날짜의 정책이 유효한지 확인한다.
+- 처리된(`RESOLVED`/`DISCARDED`) 행은 자동 삭제되지 않는다. 필요하면 주기적으로 정리한다.
+
 ### 5. Reconciliation Batch (Java)
 
 대사 대상 날짜를 Job 파라미터로 넘겨 실행한다.
@@ -461,6 +481,7 @@ AWS KMS에서 데이터 암호화 키(DEK)를 생성하고, DEK로 AES-256-GCM �
 | `settlement_detail` | Python | 정산 상세 |
 | `dw_settlement_summary` | Python | DW 일별 집계 |
 | `merchant_sensitive_data` | Python | 가맹점 민감정보 (암호화) |
+| `settlement_failure` | Python | 정산하지 못한 이벤트 보관함 (재처리 대기) |
 | `external_ledger_entry` | Batch | PG 일일 거래 내역 적재본 (외부 원장) |
 | `reconciliation_work_item` | Batch | 내부/외부 원장을 합친 대사 작업 항목 |
 | `reconciliation_result` | Batch | 대사 판정 결과 |
@@ -537,7 +558,7 @@ Job 파라미터로 `--reconciliationDate=YYYY-MM-DD` 가 필요하다.
 ./gradlew :reconciliation-batch:benchmark
 ```
 
-### Python Tests (39 tests, 87%+ coverage)
+### Python Tests (105 tests, 88% coverage)
 
 ```bash
 cd settlement-processor-python
@@ -547,9 +568,13 @@ pytest tests/ -v --cov=src --cov=config --cov-report=term-missing
 
 | Test File | Tests | Coverage Target |
 |-----------|-------|-----------------|
-| test_settlement_engine.py | 11 | 수수료 계산 (PERCENTAGE, FIXED, min/max) |
+| test_settlement_engine.py | 24 | 수수료 계산 (PERCENTAGE, FIXED, min/max), 정책 검증, 수수료 상한 |
+| test_consumer.py | 16 | Kafka 메시지 처리, 커밋 정책, 실패 보관 |
+| test_replay_failures.py | 15 | 정산 실패 재처리 CLI (재처리, dry-run, 폐기, 종료 코드) |
 | test_data_cleanser.py | 11 | DW 집계 (생성, 누적, FOR UPDATE) |
-| test_consumer.py | 8 | Kafka 메시지 처리, 커밋 정책 |
+| test_failure_store.py | 10 | 실패 보관함 (멱등 기록, 상태 전이) |
+| test_reconciliation_analyzer.py | 10 | 대사 불일치 LLM 분석 |
+| test_reconciliation_consumer.py | 10 | 대사 이벤트 컨슈머 |
 | test_kms_encryptor.py | 5 | AES-256-GCM 암호화/복호화 |
 | test_merchant_data_service.py | 4 | 가맹점 데이터 암호화 저장/조회 |
 

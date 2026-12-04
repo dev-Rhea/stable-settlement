@@ -22,7 +22,14 @@ class SettlementEngine:
     def __init__(self, session_factory):
         self._session_factory = session_factory
 
-    def process_payment(self, event: dict) -> SettlementDetail | None:
+    def process_payment(
+        self, event: dict, on_settled=None
+    ) -> SettlementDetail | None:
+        """이벤트를 정산한다. 이미 정산된 결제면 None.
+
+        on_settled(session, detail) 는 정산 상세 INSERT 와 같은 트랜잭션에서 커밋 직전에 호출된다
+        (예: DataCleanser.apply_in_session). 콜백이 실패하면 상세도 함께 롤백된다.
+        """
         required = ("receiverId", "amount", "currency", "paymentReference")
         missing = [k for k in required if k not in event]
         if missing:
@@ -43,7 +50,12 @@ class SettlementEngine:
 
         with self._session_factory() as session:
             return self._settle(
-                session, payment_reference, merchant_id, gross_amount, currency
+                session,
+                payment_reference,
+                merchant_id,
+                gross_amount,
+                currency,
+                on_settled,
             )
 
     def _settle(
@@ -53,6 +65,7 @@ class SettlementEngine:
         merchant_id: int,
         gross_amount: Decimal,
         currency: str,
+        on_settled=None,
     ) -> SettlementDetail | None:
         today = datetime.date.today()
         policy = self._find_policy(session, merchant_id, currency, today)
@@ -84,23 +97,33 @@ class SettlementEngine:
 
         try:
             session.add(detail)
-            session.commit()
-            session.refresh(detail)
-            session.expunge(detail)
-            logger.info(
-                "Settlement created: ref=%s, gross=%s, fee=%s, net=%s",
-                payment_reference,
-                gross_amount,
-                fee_amount,
-                net_amount,
-            )
-            return detail
+            # 중복 여부는 상세 INSERT(flush) 시점에만 판단한다. 커밋 시 다른 제약 위반은 재시도 대상이다.
+            session.flush()
         except IntegrityError:
             session.rollback()
             logger.warning(
                 "Duplicate payment_reference=%s, skipping", payment_reference
             )
             return None
+
+        try:
+            if on_settled is not None:
+                on_settled(session, detail)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+
+        session.refresh(detail)
+        session.expunge(detail)
+        logger.info(
+            "Settlement created: ref=%s, gross=%s, fee=%s, net=%s",
+            payment_reference,
+            gross_amount,
+            fee_amount,
+            net_amount,
+        )
+        return detail
 
     @staticmethod
     def _find_policy(

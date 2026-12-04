@@ -4,7 +4,17 @@ import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, Index, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    DateTime,
+    Index,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -112,4 +122,47 @@ class MerchantSensitiveData(Base):
 
     __table_args__ = (
         UniqueConstraint("merchant_id", name="uk_merchant_sensitive"),
+    )
+
+
+class SettlementFailure(Base):
+    """정산하지 못한 결제 이벤트. 정책 보정 후 src.replay_failures 로 재처리한다."""
+
+    __tablename__ = "settlement_failure"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    source_topic: Mapped[str] = mapped_column(String(255), nullable=False)
+    kafka_partition: Mapped[int] = mapped_column(nullable=False)
+    kafka_offset: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    payment_reference: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
+    # MySQL TEXT(64KB) 는 Kafka 기본 최대 메시지(1MB)보다 작아 기록이 실패할 수 있다.
+    payload: Mapped[str] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False
+    )
+    error_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    error_message: Mapped[str] = mapped_column(String(2000), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    retry_count: Mapped[int] = mapped_column(nullable=False, default=0)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=False), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=False), nullable=False
+    )
+    resolved_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=False), nullable=True
+    )
+
+    __table_args__ = (
+        # 같은 메시지가 재전달되어도 실패 기록은 하나만 남는다.
+        UniqueConstraint(
+            "source_topic",
+            "kafka_partition",
+            "kafka_offset",
+            name="uk_failure_message",
+        ),
+        Index("idx_failure_status", "status", "id"),
+        Index("idx_failure_payment_ref", "payment_reference"),
     )

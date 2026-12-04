@@ -146,6 +146,23 @@ docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" ss-mysql mysql -uroot "$MYSQL
     (적용하지 않아도 settlement-processor 가 정산 전에 정책을 검증해 거부한다).
 - 수수료가 결제 금액보다 크면(고정 수수료, 최소 수수료 등) 결제 금액으로 제한되어 정산액은 0 이 된다.
 
+## 5-2. 정산 실패 재처리
+
+정책 누락·오입력으로 정산하지 못한 이벤트는 `settlement_failure` 테이블에 `PENDING` 으로 쌓인다.
+정책을 고친 뒤 settlement-processor 이미지로 재처리한다.
+
+```bash
+C="docker compose -f docker-compose.prod.yml --env-file .env.prod"
+$C run --rm --no-deps settlement-processor python -m src.replay_failures --list
+$C run --rm --no-deps settlement-processor python -m src.replay_failures --dry-run
+$C run --rm --no-deps settlement-processor python -m src.replay_failures
+```
+
+대기 건수 확인: `SELECT status, COUNT(*) FROM settlement_failure GROUP BY status;`
+
+- 재처리 시 수수료 정책과 일별 집계 날짜는 **재처리하는 날(UTC)** 기준으로 적용된다. 결제일과 날짜가 바뀌었다면 해당 날짜의 정책이 유효한지 확인한다.
+- 처리된(`RESOLVED`/`DISCARDED`) 행은 자동 삭제되지 않는다. 필요하면 주기적으로 정리한다.
+
 ## 6. 운영 명령
 
 ```bash
@@ -172,6 +189,7 @@ aws s3 cp s3://<BACKUP_BUCKET>/mysql/<file>.sql.gz - | gunzip \
 
 - 모든 컨테이너는 UTC 로 시각을 기록하고, 대사 배치도 UTC 하루(KST 09:00~익일 09:00) 단위로 동작한다.
 
+- `settlement_failure` 에 `PENDING` 이 쌓여도 알림이 없다. 위 쿼리로 주기적으로 확인한다.
 - 배치·백업 실패 시 알림이 없다. `journalctl -u reconciliation-batch -u mysql-backup` 로 확인하거나, 필요하면 systemd `OnFailure=` 에 알림 유닛을 연결한다.
 
 ## 다음 단계 (트래픽이 늘었을 때)

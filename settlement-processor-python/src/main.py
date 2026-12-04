@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from config.settings import Settings
 from src.consumer import PaymentEventConsumer
 from src.data_cleanser import DataCleanser
+from src.failure_store import FailureStore
 from src.settlement_engine import SettlementEngine
 
 logging.basicConfig(
@@ -16,6 +17,26 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+def build_merchant_data_service(settings: Settings, session_factory):
+    """KMS 가 켜져 있으면 가맹점 민감정보 암호화 서비스를 만든다. 재처리 CLI 와 공유한다."""
+    if not settings.kms_enabled:
+        return None
+
+    from src.kms_encryptor import KmsEncryptor
+    from src.merchant_data_service import MerchantDataService
+
+    kms_encryptor = KmsEncryptor(
+        kms_key_id=settings.aws_kms_key_id,
+        region=settings.aws_region,
+        endpoint_url=settings.aws_endpoint_url,
+    )
+    return MerchantDataService(
+        session_factory=session_factory,
+        kms_encryptor=kms_encryptor,
+        kms_key_id=settings.aws_kms_key_id,
+    )
 
 
 def main() -> None:
@@ -30,21 +51,8 @@ def main() -> None:
     settlement_engine = SettlementEngine(session_factory)
     data_cleanser = DataCleanser(session_factory)
 
-    merchant_data_service = None
-    if settings.kms_enabled:
-        from src.kms_encryptor import KmsEncryptor
-        from src.merchant_data_service import MerchantDataService
-
-        kms_encryptor = KmsEncryptor(
-            kms_key_id=settings.aws_kms_key_id,
-            region=settings.aws_region,
-            endpoint_url=settings.aws_endpoint_url,
-        )
-        merchant_data_service = MerchantDataService(
-            session_factory=session_factory,
-            kms_encryptor=kms_encryptor,
-            kms_key_id=settings.aws_kms_key_id,
-        )
+    merchant_data_service = build_merchant_data_service(settings, session_factory)
+    if merchant_data_service is not None:
         logger.info("KMS encryption enabled (region=%s)", settings.aws_region)
     else:
         logger.info("KMS encryption disabled")
@@ -68,7 +76,11 @@ def main() -> None:
         logger.info("Reconciliation LLM analysis disabled (set RECONCILIATION_ANALYSIS_ENABLED=true and ANTHROPIC_API_KEY)")
 
     consumer = PaymentEventConsumer(
-        settings, settlement_engine, data_cleanser, merchant_data_service
+        settings,
+        settlement_engine,
+        data_cleanser,
+        merchant_data_service,
+        failure_store=FailureStore(session_factory),
     )
     consumer.start()
 

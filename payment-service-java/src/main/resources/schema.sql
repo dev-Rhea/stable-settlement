@@ -115,6 +115,27 @@ CREATE TABLE IF NOT EXISTS merchant_sensitive_data (
     UNIQUE KEY uk_merchant_sensitive (merchant_id)
 );
 
+-- 정산하지 못한 결제 이벤트 보관함 (settlement-processor). 정책 보정 후 src.replay_failures 로 재처리한다.
+CREATE TABLE IF NOT EXISTS settlement_failure (
+    id                BIGINT AUTO_INCREMENT PRIMARY KEY,
+    source_topic      VARCHAR(255) NOT NULL,
+    kafka_partition   INT NOT NULL,
+    kafka_offset      BIGINT NOT NULL,
+    payment_reference VARCHAR(255),
+    payload           MEDIUMTEXT NOT NULL,
+    error_type        VARCHAR(50) NOT NULL,
+    error_message     VARCHAR(2000) NOT NULL,
+    status            VARCHAR(20) NOT NULL,
+    retry_count       INT NOT NULL DEFAULT 0,
+    created_at        DATETIME(6) NOT NULL,
+    updated_at        DATETIME(6) NOT NULL,
+    resolved_at       DATETIME(6),
+    UNIQUE KEY uk_failure_message (source_topic, kafka_partition, kafka_offset),
+    INDEX idx_failure_status (status, id),
+    INDEX idx_failure_payment_ref (payment_reference),
+    CONSTRAINT chk_failure_status CHECK (status IN ('PENDING', 'RESOLVED', 'DISCARDED'))
+);
+
 -- Phase 5: PG 승인 대기 (가예약-확정 2단계 모델)
 
 CREATE TABLE IF NOT EXISTS balance_hold (

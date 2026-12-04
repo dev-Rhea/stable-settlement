@@ -17,10 +17,18 @@ class DataCleanser:
         self._session_factory = session_factory
 
     def upsert_summary(self, detail: SettlementDetail) -> None:
-        self._validate(detail)
-
         with self._session_factory() as session:
-            self._upsert(session, detail)
+            self.apply_in_session(session, detail)
+            session.commit()
+
+    def apply_in_session(self, session: Session, detail: SettlementDetail) -> None:
+        """호출자의 트랜잭션 안에서 요약을 반영한다 (커밋은 호출자 책임).
+
+        SettlementEngine 이 정산 상세 INSERT 와 같은 트랜잭션에서 호출해,
+        상세가 저장되었다면 요약도 반드시 반영되도록 한다.
+        """
+        self._validate(detail)
+        self._upsert(session, detail)
 
     @staticmethod
     def _validate(detail: SettlementDetail) -> None:
@@ -81,5 +89,3 @@ class DataCleanser:
                 detail.merchant_id,
                 detail.currency,
             )
-
-        session.commit()

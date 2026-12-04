@@ -310,3 +310,52 @@ class TestSettlementEngineFeeCapRounding:
         assert detail is not None
         assert detail.fee_amount == Decimal("0.00")
         assert detail.net_amount >= Decimal("0")
+
+
+class TestSettlementEngineSameTransactionCallback:
+    """정산 상세와 요약은 한 트랜잭션이어야 '중복 = 요약 반영됨' 이 성립한다."""
+
+    def test_on_settled_runs_in_same_session_before_commit(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s)
+        seen = {}
+
+        def on_settled(session, detail):
+            seen["pending"] = detail in session
+            seen["ref"] = detail.payment_reference
+
+        detail = SettlementEngine(session_factory).process_payment(
+            _make_event(), on_settled=on_settled
+        )
+
+        assert detail is not None
+        assert seen == {"pending": True, "ref": "PAY-001"}
+
+    def test_on_settled_failure_rolls_back_detail(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s)
+
+        def on_settled(session, detail):
+            raise RuntimeError("summary write failed")
+
+        with pytest.raises(RuntimeError):
+            SettlementEngine(session_factory).process_payment(
+                _make_event(), on_settled=on_settled
+            )
+
+        with session_factory() as s:
+            assert s.query(SettlementDetail).count() == 0
+
+    def test_duplicate_does_not_call_on_settled(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s)
+        engine = SettlementEngine(session_factory)
+        engine.process_payment(_make_event())
+        calls = []
+
+        result = engine.process_payment(
+            _make_event(), on_settled=lambda session, d: calls.append(d)
+        )
+
+        assert result is None
+        assert calls == []
