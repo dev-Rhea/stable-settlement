@@ -46,3 +46,11 @@ out/
 *.jks
 .env.prod
 deploy/backups/
+
+### Python generated files ###
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+*.egg-info/

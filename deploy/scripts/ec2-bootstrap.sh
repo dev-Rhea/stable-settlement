@@ -74,6 +74,11 @@ configure_swap() {
 }
 
 install_tools() {
+  # 서버에서 소스를 받아 빌드하는 경우를 위한 git
+  if ! command -v git >/dev/null 2>&1; then
+    apt-get update -y
+    apt-get install -y git
+  fi
   # 백업 업로드용 AWS CLI
   if ! command -v aws >/dev/null 2>&1; then
     snap install aws-cli --classic
@@ -105,5 +110,5 @@ install_timers
 echo
 echo "완료. 다음 단계:"
 echo "  1) ${APP_DIR}/.env.prod 작성 (.env.prod.example 참고)"
-echo "  2) GHCR 로그인: echo \$GHCR_TOKEN | docker login ghcr.io -u <github-user> --password-stdin"
-echo "  3) ${APP_DIR}/scripts/deploy.sh 실행"
+echo "  2) 서버에서 빌드해 배포: <저장소 경로>/deploy/scripts/build-and-deploy.sh"
+echo "     (GHCR 이미지를 쓰는 경우: docker login ghcr.io 후 ${APP_DIR}/scripts/deploy.sh)"

@@ -10,7 +10,7 @@
 | 메모리 부족(OOM) | 컨테이너별 메모리 한도, JVM 힙 55% + 비힙 영역 상한, Redis `maxmemory`, swap 2GB |
 | 디스크 가득 참 | Docker 로그 로테이션, Kafka 보존 기간 7일 / 1GB |
 | 데이터 유실 | 매일 `mysqldump` → S3, EBS 일일 스냅샷(DLM) |
-| 잘못된 배포 | 커밋 SHA 태그로 즉시 롤백 (`deploy.sh sha-xxxxxxx`) |
+| 잘못된 배포 | 커밋 SHA 태그로 즉시 롤백 (`deploy.sh sha-xxxxxxx --no-pull`) |
 | 외부 공격면 | 80/443 만 개방, `/internal/**`·actuator(health 제외) 차단, 토큰 발급 API Basic Auth, KMS 는 IAM Role 로 접근 |
 
 ## 아키텍처
@@ -79,16 +79,18 @@ EC2 신뢰 관계를 가진 Role 에 연결한다. SSM 접속을 쓰려면 `Amaz
 
 ## 2. 서버 초기 설정
 
-로컬에서 `deploy/` 디렉터리만 서버로 복사한다 (저장소 전체 clone 불필요).
+서버에서 저장소를 clone 하고 bootstrap 을 실행한다 (이미지를 서버에서 직접 빌드하므로 소스가 필요하다).
 
 ```bash
-scp -r deploy ubuntu@<EIP>:~/
 ssh ubuntu@<EIP>
-sudo bash ~/deploy/scripts/ec2-bootstrap.sh
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/dev-Rhea/stable-settlement.git ~/stable-settlement
+sudo bash ~/stable-settlement/deploy/scripts/ec2-bootstrap.sh
 exit   # docker 그룹 반영을 위해 재접속
 ```
 
-`/opt/stable-settlement` 에 설치되고 대사 배치·백업 타이머가 등록된다.
+`/opt/stable-settlement` 에 배포 설정이 설치되고 대사 배치·백업 타이머가 등록된다.
+`~/stable-settlement` 는 빌드용 소스로만 쓰며, 서버에서 직접 수정하지 않는다 (`git pull` 로만 갱신).
 
 ## 3. 환경 변수 작성
 
@@ -106,30 +108,73 @@ vi .env.prod
     데모 계정 정보를 받은 사람은 누구나 임의 userId 로 결제할 수 있다는 점을 알고 공유한다.
 - Basic Auth 해시: `docker run --rm caddy:2.8-alpine caddy hash-password --plaintext '<비밀번호>'` (작은따옴표로 감싸 저장)
 
-## 4. 이미지 빌드 (GitHub Actions)
+## 4. 빌드 + 배포 (서버에서 직접 빌드, 기본 방식)
 
-`dev` 브랜치에 push 하면 `.github/workflows/build-images.yml` 이 테스트 후
-`ghcr.io/<owner>/stable-settlement/{payment-service,mock-pg-server,reconciliation-batch,settlement-processor}`
-이미지를 `sha-xxxxxxx` 태그로 올리고, 4개가 모두 성공했을 때만 `latest` 로 승격한다.
-
-저장소가 private 이면 GHCR 패키지도 private 이다. 서버에서 pull 하려면 `read:packages` 권한만 가진
-fine-grained / classic PAT 로 로그인한다.
+`.env.prod` 의 `IMAGE_REGISTRY=local/stable-settlement` 로 두고 실행한다.
 
 ```bash
-echo "<PAT>" | docker login ghcr.io -u <github-user> --password-stdin
+cd ~/stable-settlement
+./deploy/scripts/build-and-deploy.sh --pull   # 최신 커밋을 받아 빌드·배포
+./deploy/scripts/build-and-deploy.sh          # 현재 커밋 그대로 빌드·배포
 ```
 
-## 5. 배포 / 롤백
+1. 커밋되지 않은 변경(새 소스 파일 포함)이 있으면 pull 전에 중단한다. `--pull` 이면 `git pull --ff-only` (태그가 내용과 어긋나지 않도록).
+2. `deploy/` 의 compose·Caddyfile·스크립트를 `/opt/stable-settlement` 로 동기화 (`.env.prod` 는 유지).
+   systemd 유닛이 바뀐 경우에만 bootstrap 을 다시 실행한다.
+3. Gradle 을 **메모리 1.5GB 상한 컨테이너**에서 한 번 실행해 JAR 3개를 만든다.
+   빌드가 쓰는 RAM 을 제한한다 (상한: `GRADLE_MEMORY`). 운영 서비스와 합산한 메모리가 부족하면 빌드가 실패할 수 있다.
+   의존성은 `~/.cache/stable-settlement/gradle` 에 캐시되어 두 번째 빌드부터 빨라진다.
+4. 이미지 4개를 `local/stable-settlement/<서비스>:sha-xxxxxxx` 로 빌드한다.
+5. `scripts/deploy.sh sha-xxxxxxx --no-pull` 로 기동하고 헬스체크 통과까지 기다린다.
+   앱 이미지 4개가 로컬에 있는지 먼저 확인하며, 앱의 registry pull 은 금지한다. MySQL 등 인프라 이미지는 없으면 받는다.
+6. `/opt/stable-settlement/.local-image-releases` 에 성공한 배포 순서를 기록한다.
+   롤백용으로 최근 3회 배포의 동일한 태그를 서비스 4개 모두에 남기고 이전 이미지를 지운다 (`KEEP_IMAGES`, 1 이상).
+
+- **테스트는 서버에서 돌리지 않는다.** 통합 테스트는 Testcontainers 가 필요하고 서버 자원을 많이 쓴다.
+  push 전에 로컬에서 `./gradlew build` 와 `pytest` 를 통과시킨다.
+- 첫 빌드는 Gradle 배포판·의존성 다운로드 때문에 수 분 걸린다.
+
+### 롤백
 
 ```bash
 cd /opt/stable-settlement
-./scripts/deploy.sh                # latest
-./scripts/deploy.sh sha-1a2b3c4    # 특정 버전 (롤백)
+docker image ls local/stable-settlement/payment-service   # 남아 있는 태그 확인
+./scripts/deploy.sh sha-1a2b3c4 --no-pull
 ```
 
-- 태그를 넘기면 `.env.prod` 의 `IMAGE_TAG` 가 갱신되어 대사 배치와 이후 재기동도 같은 버전을 쓴다.
-- 운영에서는 `latest` 대신 `sha-` 태그로 배포하는 것을 권장한다 (어떤 버전이 떠 있는지 항상 명확).
+- 태그를 넘기면 기동 성공 후 `.env.prod` 의 `IMAGE_TAG` 가 갱신되어 대사 배치와 이후 재기동도 같은 버전을 쓴다.
 - `--wait` 로 헬스체크 통과까지 기다리며, 실패하면 0 이 아닌 코드로 종료한다.
+  일부 컨테이너가 새 버전으로 바뀐 채 남을 수 있으므로, 실패 시 이전 태그로 위 롤백 명령을 직접 실행한다.
+- Caddy 의 프록시 헬스체크 주기는 30초라 재배포 직후 공개 URL 이 잠시 503 을 반환할 수 있다.
+- 빌드·배포·롤백 명령은 동시에 실행하지 않는다 (설정·빌드 디렉터리·배포 이력을 공유한다).
+
+### 스크립트 검증
+
+Linux 에서 `python3 -m unittest discover -s deploy/tests -v` 로 배포 흐름의 회귀 테스트를 실행한다.
+Docker 명령은 테스트 대역으로 바꾸므로 실제 이미지 빌드·AWS KMS·HTTPS 검증은 별도로 필요하다.
+정적 검사는 `for script in deploy/scripts/*.sh; do bash -n "$script"; done` 와 `shellcheck deploy/scripts/{build-and-deploy,deploy,ec2-bootstrap}.sh` 로 실행한다.
+
+### (대안) GitHub Actions + GHCR
+
+`.github/workflows/build-images.yml` 은 `dev` push 시 테스트 후
+`ghcr.io/<owner>/stable-settlement/{payment-service,mock-pg-server,reconciliation-batch,settlement-processor}`
+이미지를 `sha-xxxxxxx` 태그로 올리고, 4개가 모두 성공했을 때만 `latest` 로 승격한다.
+이 방식을 쓰려면 `IMAGE_REGISTRY=ghcr.io/<owner 소문자>/stable-settlement` 로 바꾸고, 패키지가 private 이면
+`read:packages` 권한 PAT 로 `docker login ghcr.io` 한 뒤 `./scripts/deploy.sh sha-xxxxxxx` (pull 포함) 로 배포한다.
+
+## 5. 공개 URL (포트폴리오 링크)
+
+도메인이 없으면 `.env.prod` 에 `DOMAIN=<EIP>.sslip.io` (예: `3.35.10.20.sslip.io`) 로 두면
+Caddy 가 Let's Encrypt 인증서를 자동 발급한다. 보안 그룹에서 80/443 이 열려 있어야 발급된다.
+
+| 링크 | 내용 |
+|---|---|
+| `https://<DOMAIN>/demo.html` | 데모 페이지 (토큰 발급 시 Basic Auth `DEMO_AUTH_*` 입력) |
+| `https://<DOMAIN>/swagger-ui.html` | API 문서 |
+| `https://<DOMAIN>/actuator/health` | 헬스체크 (`{"status":"UP"}`) |
+
+- 데모 페이지로 결제를 시연하려면 `SPRING_PROFILES_ACTIVE=dev` 여야 한다 (시드 잔액·토큰 발급 API).
+- Basic Auth 계정을 포트폴리오에 함께 적으면 누구나 데모 결제를 할 수 있다. 실제 돈이 오가지 않는 데모용임을 전제로 공유한다.
 
 ## 5-1. 가맹점 수수료 정책 입력
 

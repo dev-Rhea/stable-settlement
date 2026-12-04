@@ -1,5 +1,5 @@
 # 운영(EC2 단일 인스턴스) 배포용 Compose 파일.
-# - 이미지는 서버에서 빌드하지 않고 GHCR 에서 pull 한다 (.github/workflows/build-images.yml).
+# - 앱 이미지는 build-and-deploy.sh 로 서버에서 직접 빌드하거나 GHCR 에서 pull 한다.
 # - 외부에 열리는 포트는 Caddy(80/443) 하나뿐이다. 나머지는 모두 내부 네트워크 전용.
 # - KMS 는 LocalStack 대신 실제 AWS KMS 를 쓰며, 자격증명은 EC2 인스턴스 Role(IMDSv2)로 받는다.
 #
