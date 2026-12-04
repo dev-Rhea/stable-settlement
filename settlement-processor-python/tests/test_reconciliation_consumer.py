@@ -106,6 +106,20 @@ class TestReconciliationEventConsumer:
         assert not consumer._buffers
         kafka.commit.assert_called_once_with(message=msg)
 
+    def test_same_payment_republished_by_rerun_is_counted_once(self):
+        """같은 날짜를 다시 대사하면 같은 불일치 이벤트가 재발행된다. 결제 건당 최신 이벤트 하나만 분석한다."""
+        consumer = ReconciliationEventConsumer(_make_settings(), MagicMock())
+        kafka = MagicMock()
+        stale = _mismatch_event("PAY-001", status="AMOUNT_MISMATCH")
+        latest = _mismatch_event("PAY-001", status="INTERNAL_ONLY")
+
+        consumer._handle_message(kafka, _make_msg(stale))
+        consumer._handle_message(kafka, _make_msg(_mismatch_event("PAY-002")))
+        consumer._handle_message(kafka, _make_msg(latest))
+
+        assert consumer._buffers["2026-12-01"] == [latest, _mismatch_event("PAY-002")]
+        assert kafka.commit.call_count == 3
+
     def test_flush_expired_calls_analyzer_after_window(self):
         analyzer = MagicMock()
         analyzer.analyze.return_value = "analysis result"

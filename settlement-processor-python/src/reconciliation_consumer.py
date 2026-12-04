@@ -112,7 +112,7 @@ class ReconciliationEventConsumer:
             self._buffers[date] = []
             self._buffer_start[date] = time.monotonic()
 
-        self._buffers[date].append(payload)
+        self._buffers[date] = _upsert_by_reference(self._buffers[date], payload)
         consumer.commit(message=msg)
         logger.debug("Buffered mismatch ref=%s date=%s", payload.get("paymentReference"), date)
 
@@ -176,6 +176,15 @@ class ReconciliationEventConsumer:
             save(self._analysis_store)
         except Exception:
             logger.exception("Failed to save reconciliation analysis for date=%s", date)
+
+
+def _upsert_by_reference(buffer: list[dict], event: dict) -> list[dict]:
+    """같은 날짜를 다시 대사하면 같은 결제의 불일치 이벤트가 재발행된다.
+    결제 건당 최신 이벤트 하나만 남겨 분석 건수·금액이 부풀지 않게 한다(자리는 처음 위치 유지)."""
+    reference = event.get("paymentReference")
+    if reference is None or all(e.get("paymentReference") != reference for e in buffer):
+        return [*buffer, event]
+    return [event if e.get("paymentReference") == reference else e for e in buffer]
 
 
 def _is_iso_date(value) -> bool:
