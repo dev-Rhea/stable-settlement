@@ -189,7 +189,7 @@ stable-settlement/
 │   └── src/main/java/payment/mockpg/
 │       ├── controller/            #   승인 요청, 상태 재조회, 일일 거래 CSV export
 │       ├── service/               #   PgApprovalService, PgCallbackSender, PgSettlementExporter
-│       ├── store/                 #   InMemoryPgTransactionStore
+│       ├── store/                 #   PgTransactionStore, JdbcPgTransactionStore(MySQL 원장)
 │       └── domain/                #   PgTransaction, PgTransactionStatus
 │
 ├── reconciliation-batch/          # Spring Batch 대사 배치
@@ -252,8 +252,14 @@ JWT_SECRET=your-256-bit-secret-key-here-must-be-long-enough \
 ### 3. Mock PG Server (Java)
 
 ```bash
-./gradlew :mockpg:bootRun
+DB_URL="jdbc:mysql://localhost:3306/stable_settlement" DB_USERNAME=... DB_PASSWORD=... \
+  ./gradlew :mockpg:bootRun
 ```
+
+거래 원장은 MySQL `mock_pg_transaction` 테이블에 둔다(기동 시 `schema-mockpg.sql` 로 생성).
+메모리에 두면 재시작·배포마다 원장이 사라져, 대사 배치가 그 이전 결제를 모두
+`INTERNAL_ONLY`(PG 에 기록 없음)로 잘못 판정하기 때문이다. 결정(승인/거절)은 콜백을 보내기 전에 기록한다.
+재시작 시점에 결정 대기 중이던 거래는 `RECEIVED` 로 남고, 결제 서비스의 PENDING 재조회가 타임아웃으로 정리한다.
 
 `:8081`에서 기동한다. 승인 요청을 받으면 0.5~5초 랜덤 지연 후 90% 확률로 승인하고,
 결제 서비스의 `/internal/pg-callback`으로 비동기 콜백을 보낸다.
@@ -531,6 +537,8 @@ AWS KMS에서 데이터 암호화 키(DEK)를 생성하고, DEK로 AES-256-GCM �
 | `mock-pg.approval-delay.max-ms` | - | 5000 | 최대 승인 지연 |
 | `mock-pg.approval-probability` | - | 0.9 | 승인 확률 |
 | `payment-service.callback-url` | `PAYMENT_SERVICE_CALLBACK_URL` | http://localhost:8080/internal/pg-callback | 콜백 대상 |
+| `spring.datasource.url` | `DB_URL` | (필수) | 거래 원장 DB |
+| `spring.datasource.username` / `password` | `DB_USERNAME` / `DB_PASSWORD` | (필수) | 거래 원장 DB 계정 |
 
 ### Reconciliation Batch (application.yml)
 
@@ -567,7 +575,7 @@ Job 파라미터로 `--reconciliationDate=YYYY-MM-DD` 가 필요하다.
 | 모듈 | 테스트 | 내용 |
 |---|---|---|
 | payment-service-java | 102 | 단위 + Testcontainers(MySQL, Redis, Kafka) 통합. PG는 스텁 빈으로 대체하고 콜백 엔드포인트를 직접 호출해 승인/거절/중복 콜백을 재현 |
-| mockpg | 10 | 거래 상태, 정산 CSV, 콜백 유실·중복 시뮬레이션 |
+| mockpg | 17 | 거래 상태, 정산 CSV, 콜백 유실·중복 시뮬레이션, Testcontainers(MySQL)로 기동·원장 영속성·UTC/KST 날짜 경계·결정 1회 기록 검증 |
 | reconciliation-batch | 26 | H2로 Job을 끝까지 실행해 4가지 판정, 재실행 멱등성, 실패 Step부터의 재시작, 파티셔닝 결과 무결성 검증 |
 
 대사 Job 처리 시간 실측은 일반 테스트에서 빠져 있고 따로 실행한다(MySQL 컨테이너, 약 12분).

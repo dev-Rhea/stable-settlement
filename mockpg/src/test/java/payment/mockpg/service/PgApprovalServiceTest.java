@@ -1,10 +1,14 @@
 package payment.mockpg.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -12,17 +16,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import payment.mockpg.config.MockProperties;
+import payment.mockpg.domain.PgTransaction;
 import payment.mockpg.domain.PgTransactionStatus;
 import payment.mockpg.dto.PgApprovalRequest;
 import payment.mockpg.store.InMemoryPgTransactionStore;
+import payment.mockpg.store.PgTransactionStore;
 
 /**
  * Mock PG가 실제 PG에서 일어나는 콜백 유실·중복을 재현하는지 검증한다.
@@ -115,5 +124,46 @@ class PgApprovalServiceTest {
             });
         }
         return id;
+    }
+
+    @Test
+    void 결정은_콜백을_보내기_전에_저장소에_기록한다() {
+        PgTransactionStore persistentStore = storeReturningReceivedTransaction();
+        givenRolls(0.5, 0.5, 0.5);
+
+        runScheduledDecision(persistentStore);
+
+        InOrder order = inOrder(persistentStore, callbackSender);
+        order.verify(persistentStore).saveDecision(argThat(
+            transaction -> transaction.getStatus() == PgTransactionStatus.APPROVED));
+        order.verify(callbackSender).sendCallback(any(), eq(true));
+    }
+
+    @Test
+    void 결정_저장에_실패하면_콜백을_보내지_않고_예약_작업도_예외로_끝나지_않는다() {
+        PgTransactionStore persistentStore = storeReturningReceivedTransaction();
+        doThrow(new IllegalStateException("db down")).when(persistentStore).saveDecision(any());
+        givenRolls(0.5, 0.5, 0.5);
+
+        // 예약 작업의 예외는 ScheduledFuture 에 묻혀 로그 없이 사라지므로, 작업 안에서 처리돼야 한다.
+        assertThatCode(() -> runScheduledDecision(persistentStore)).doesNotThrowAnyException();
+        verify(callbackSender, never()).sendCallback(any(), anyBoolean());
+    }
+
+    private PgTransactionStore storeReturningReceivedTransaction() {
+        PgTransactionStore persistentStore = mock(PgTransactionStore.class);
+        when(persistentStore.find(any())).thenAnswer(invocation -> Optional.of(
+            new PgTransaction(invocation.getArgument(0), "PAY-1",
+                new BigDecimal("10.00"), "USDT", Instant.now())));
+        return persistentStore;
+    }
+
+    private void runScheduledDecision(PgTransactionStore persistentStore) {
+        PgApprovalService persistentService =
+            new PgApprovalService(persistentStore, callbackSender, scheduler, properties, random);
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        persistentService.approve(new PgApprovalRequest("PAY-1", new BigDecimal("10.00"), "USDT"));
+        verify(scheduler).schedule(task.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+        task.getValue().run();
     }
 }

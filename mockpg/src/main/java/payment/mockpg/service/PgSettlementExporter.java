@@ -6,7 +6,7 @@ import java.time.format.DateTimeFormatter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import payment.mockpg.domain.PgTransaction;
-import payment.mockpg.store.InMemoryPgTransactionStore;
+import payment.mockpg.store.PgTransactionStore;
 
 /**
  * 하루치 거래 내역을 CSV 로 내보낸다. 정산 대사 배치의 외부 원장 소스다.
@@ -20,7 +20,7 @@ public class PgSettlementExporter {
 
     private static final ZoneId ZONE = ZoneId.systemDefault();
 
-    private final InMemoryPgTransactionStore transactionStore;
+    private final PgTransactionStore transactionStore;
 
     public String exportCsv(LocalDate date) {
         StringBuilder csv = new StringBuilder(CSV_HEADER).append('\n');

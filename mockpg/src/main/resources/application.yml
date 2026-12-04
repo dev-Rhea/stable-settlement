@@ -5,6 +5,24 @@ spring:
   application:
     name: mock-pg-server
 
+  # 거래 원장을 MySQL 에 둔다. 메모리에 두면 재시작(배포)마다 원장이 사라져,
+  # 대사 배치가 재시작 이전 결제를 모두 "PG 에 기록 없음(INTERNAL_ONLY)" 으로 판정한다.
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 6
+      minimum-idle: 1
+      # 풀이 마르면 기본 30초를 기다린다. healthcheck(5초) 보다 먼저 실패하게 한다.
+      connection-timeout: 3000
+
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema-mockpg.sql
+
 mock-pg:
   approval-delay:
     min-ms: 500

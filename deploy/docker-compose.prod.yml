@@ -196,9 +196,16 @@ services:
     image: ${IMAGE_REGISTRY}/mock-pg-server:${IMAGE_TAG:-latest}
     container_name: ss-mock-pg
     restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
     environment:
       <<: *jvm-env
       PAYMENT_SERVICE_CALLBACK_URL: http://payment-service:8080/internal/pg-callback
+      # 거래 원장 저장소. 결제 서비스와 같은 DB 의 별도 테이블(mock_pg_transaction)을 쓴다.
+      DB_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-stable_settlement}?useSSL=false&allowPublicKeyRetrieval=true
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
       # 낮은 CPU 크레딧의 첫 요청에 DispatcherServlet 초기화가 겹치지 않게 한다.
       SPRING_MVC_SERVLET_LOAD_ON_STARTUP: "1"
     read_only: true

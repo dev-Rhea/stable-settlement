@@ -156,8 +156,15 @@ services:
       context: .
       dockerfile: mockpg/Dockerfile
     container_name: stable-settlement-mock-pg
+    depends_on:
+      mysql:
+        condition: service_healthy
     environment:
       PAYMENT_SERVICE_CALLBACK_URL: http://payment-service:8080/internal/pg-callback
+      # 거래 원장 저장소. 결제 서비스와 같은 DB 의 별도 테이블(mock_pg_transaction)을 쓴다.
+      DB_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-stable_settlement}?useSSL=false&allowPublicKeyRetrieval=true
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
     ports:
       - "127.0.0.1:8081:8081"
     read_only: true

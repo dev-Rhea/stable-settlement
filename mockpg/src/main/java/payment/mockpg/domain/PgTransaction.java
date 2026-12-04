@@ -24,6 +24,20 @@ public class PgTransaction {
         this.status = PgTransactionStatus.RECEIVED;
     }
 
+    private PgTransaction(String pgTransactionId, String paymentReference, BigDecimal amount, String currency,
+                          Instant createdAt, PgTransactionStatus status, Instant decidedAt) {
+        this(pgTransactionId, paymentReference, amount, currency, createdAt);
+        this.status = status;
+        this.decidedAt = decidedAt;
+    }
+
+    /** 저장소에서 읽은 거래를 복원한다. */
+    public static PgTransaction restore(String pgTransactionId, String paymentReference, BigDecimal amount,
+                                        String currency, Instant createdAt, PgTransactionStatus status,
+                                        Instant decidedAt) {
+        return new PgTransaction(pgTransactionId, paymentReference, amount, currency, createdAt, status, decidedAt);
+    }
+
     public void decide(PgTransactionStatus decision) {
         if(this.status != PgTransactionStatus.RECEIVED) {
             throw new IllegalStateException("Transaction already decided: " + pgTransactionId);
