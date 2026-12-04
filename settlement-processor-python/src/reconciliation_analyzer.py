@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +47,8 @@ class ReconciliationAnalyzer:
             "You are an operational analyst for a stablecoin payment settlement system.",
             f"Reconciliation mismatches detected for {reconciliation_date}:",
             "",
-            "Summary:",
+            "Summary (all counts and amounts below are precomputed; use them as-is"
+            " and do not recalculate):",
             f"  Total mismatches: {len(mismatches)}",
             f"  EXTERNAL_ONLY: {counts.get('EXTERNAL_ONLY', 0)}"
             " (PG has a record but internal system does not — most critical)",
@@ -53,8 +56,9 @@ class ReconciliationAnalyzer:
             " (internal system has a record but PG does not)",
             f"  AMOUNT_MISMATCH: {counts.get('AMOUNT_MISMATCH', 0)}"
             " (both records exist but amounts differ)",
-            "",
         ]
+        lines += _amount_total_lines(external_only, internal_only, amount_mismatch)
+        lines.append("")
 
         if external_only:
             lines.append("EXTERNAL_ONLY examples (up to 3):")
@@ -92,3 +96,52 @@ class ReconciliationAnalyzer:
         ]
 
         return "\n".join(lines)
+
+
+def _amount_total_lines(
+    external_only: list[dict], internal_only: list[dict], amount_mismatch: list[dict]
+) -> list[str]:
+    """LLM 은 금액 합계를 자주 틀린다. 전체 불일치(예시 3건이 아닌)의 합계를 코드로 계산해 넘긴다."""
+    specs: list[tuple[str, list[dict], Callable[[dict], Decimal | None]]] = [
+        ("EXTERNAL_ONLY external amount total", external_only,
+         lambda m: _to_decimal(m.get("externalAmount"))),
+        ("INTERNAL_ONLY internal amount total", internal_only,
+         lambda m: _to_decimal(m.get("internalAmount"))),
+        ("AMOUNT_MISMATCH absolute difference total", amount_mismatch, _absolute_difference),
+    ]
+    return [f"  {label}: {_format_totals(items, amount_of)}" for label, items, amount_of in specs if items]
+
+
+def _format_totals(items: list[dict], amount_of: Callable[[dict], Decimal | None]) -> str:
+    totals: dict[str, Decimal] = defaultdict(Decimal)
+    invalid = 0
+    for m in items:
+        amount = amount_of(m)
+        if amount is None:
+            invalid += 1
+            continue
+        totals[m.get("currency") or "UNKNOWN"] += amount
+    text = ", ".join(
+        f"{total.quantize(Decimal('0.01'))} {currency}" for currency, total in sorted(totals.items())
+    ) or "n/a"
+    if invalid:
+        text += f" ({invalid} without a valid amount)"
+    return text
+
+
+def _absolute_difference(m: dict) -> Decimal | None:
+    internal = _to_decimal(m.get("internalAmount"))
+    external = _to_decimal(m.get("externalAmount"))
+    if internal is None or external is None:
+        return None
+    return abs(internal - external)
+
+
+def _to_decimal(value) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() else None

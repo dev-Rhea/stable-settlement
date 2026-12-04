@@ -155,3 +155,54 @@ class TestReconciliationAnalyzerModel:
         kwargs = mock_anthropic.call_args.kwargs
         assert kwargs["timeout"] <= 60
         assert kwargs["max_retries"] <= 1
+
+
+class TestPrecomputedAmountTotals:
+    """LLM 은 합계를 틀리게 계산한다(140 USDT 를 ~50 으로 보고). 금액은 코드로 계산해 넘긴다."""
+
+    def test_totals_cover_all_mismatches_not_only_examples(self):
+        mismatches = [_make_mismatch(f"S-{i}", "INTERNAL_ONLY", internal=10.0) for i in range(4)]
+        mismatches.append(_make_mismatch("PAY-001", "INTERNAL_ONLY", internal="100.00"))
+
+        prompt = _make_analyzer()._build_prompt("2026-12-04", mismatches)
+
+        assert "INTERNAL_ONLY internal amount total: 140.00 USDT" in prompt
+
+    def test_totals_are_kept_per_currency(self):
+        mismatches = [
+            _make_mismatch("A", "EXTERNAL_ONLY", external="1.10", currency="USDT"),
+            _make_mismatch("B", "EXTERNAL_ONLY", external="2.20", currency="USDT"),
+            _make_mismatch("C", "EXTERNAL_ONLY", external="5.00", currency="USDC"),
+        ]
+
+        prompt = _make_analyzer()._build_prompt("2026-12-01", mismatches)
+
+        assert "EXTERNAL_ONLY external amount total: 5.00 USDC, 3.30 USDT" in prompt
+
+    def test_amount_mismatch_total_is_absolute_difference(self):
+        mismatches = [
+            _make_mismatch("A", "AMOUNT_MISMATCH", internal="100.00", external="90.00"),
+            _make_mismatch("B", "AMOUNT_MISMATCH", internal="50.00", external="55.50"),
+        ]
+
+        prompt = _make_analyzer()._build_prompt("2026-12-01", mismatches)
+
+        assert "AMOUNT_MISMATCH absolute difference total: 15.50 USDT" in prompt
+
+    def test_unparseable_amounts_are_reported_not_guessed(self):
+        mismatches = [
+            _make_mismatch("A", "INTERNAL_ONLY", internal="10.00"),
+            _make_mismatch("B", "INTERNAL_ONLY", internal=None),
+            _make_mismatch("C", "INTERNAL_ONLY", internal="abc"),
+        ]
+
+        prompt = _make_analyzer()._build_prompt("2026-12-01", mismatches)
+
+        assert "INTERNAL_ONLY internal amount total: 10.00 USDT (2 without a valid amount)" in prompt
+
+    def test_prompt_tells_model_to_use_precomputed_totals(self):
+        prompt = _make_analyzer()._build_prompt(
+            "2026-12-01", [_make_mismatch("A", "INTERNAL_ONLY", internal="10.00")]
+        )
+
+        assert "do not recalculate" in prompt.lower()
