@@ -73,6 +73,10 @@ fi
 echo "[deploy] 기동"
 "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 300
 
+# Caddyfile 은 파일 마운트라 내용이 바뀌어도 컨테이너가 재생성되지 않는다. 무중단으로 다시 읽게 한다.
+echo "[deploy] Caddy 설정 재적용"
+"${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+
 # 이후 배치·재기동도 같은 버전을 쓰도록 성공한 태그를 저장한다.
 if [[ -n "$NEW_TAG" ]]; then
   sed -i.bak "s/^IMAGE_TAG=.*/IMAGE_TAG=$NEW_TAG/" "$ENV_FILE"

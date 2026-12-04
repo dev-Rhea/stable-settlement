@@ -5,6 +5,9 @@
 {$DOMAIN} {
 	encode gzip
 
+	# 도메인만 열면 API 인증 오류(401)가 보이므로, 루트는 데모 페이지로 보낸다.
+	redir / /demo.html 302
+
 	# PG 콜백(/internal/**)은 SecurityConfig 에서 permitAll 이다.
 	# mock-pg 는 내부 네트워크로 직접 호출하므로, 외부에서 위조 콜백을 보내지 못하게 막는다.
 	@internal path /internal /internal/*
