@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 import logging
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError
@@ -13,6 +13,9 @@ from src.models import MerchantFeePolicy, SettlementDetail
 logger = logging.getLogger(__name__)
 
 TWO_PLACES = Decimal("0.01")
+ZERO = Decimal("0")
+MAX_PERCENTAGE_RATE = Decimal("1")  # fee_value 는 비율이다 (2.5% == 0.025)
+SUPPORTED_FEE_TYPES = frozenset({"PERCENTAGE", "FIXED"})
 
 
 class SettlementEngine:
@@ -59,7 +62,10 @@ class SettlementEngine:
                 f"currency={currency}, date={today}"
             )
 
-        fee_amount = self._calculate_fee(gross_amount, policy)
+        self._validate_policy(policy)
+        fee_amount = self._cap_fee(
+            self._calculate_fee(gross_amount, policy), gross_amount, payment_reference
+        )
         net_amount = (gross_amount - fee_amount).quantize(
             TWO_PLACES, rounding=ROUND_HALF_UP
         )
@@ -119,6 +125,53 @@ class SettlementEngine:
             .order_by(MerchantFeePolicy.effective_from.desc())
         )
         return session.execute(stmt).scalars().first()
+
+    @staticmethod
+    def _validate_policy(policy: MerchantFeePolicy) -> None:
+        """잘못 입력된 정책으로 정산이 만들어지지 않도록 계산 전에 검증한다."""
+        errors = []
+        fee_value = Decimal(str(policy.fee_value))
+
+        if policy.fee_type not in SUPPORTED_FEE_TYPES:
+            errors.append(f"unsupported fee_type={policy.fee_type}")
+        if fee_value < ZERO:
+            errors.append(f"fee_value must be non-negative, got {fee_value}")
+        if policy.fee_type == "PERCENTAGE" and fee_value > MAX_PERCENTAGE_RATE:
+            errors.append(
+                f"PERCENTAGE fee_value is a rate in [0, 1] (2.5% = 0.025), got {fee_value}"
+            )
+
+        min_fee = None if policy.min_fee is None else Decimal(str(policy.min_fee))
+        max_fee = None if policy.max_fee is None else Decimal(str(policy.max_fee))
+        if min_fee is not None and min_fee < ZERO:
+            errors.append(f"min_fee must be non-negative, got {min_fee}")
+        if max_fee is not None and max_fee < ZERO:
+            errors.append(f"max_fee must be non-negative, got {max_fee}")
+        if min_fee is not None and max_fee is not None and min_fee > max_fee:
+            errors.append(f"min_fee({min_fee}) must not exceed max_fee({max_fee})")
+
+        if errors:
+            raise ValueError(
+                f"Invalid fee policy id={policy.id}, merchant={policy.merchant_id}: "
+                + "; ".join(errors)
+            )
+
+    @staticmethod
+    def _cap_fee(
+        fee_amount: Decimal, gross_amount: Decimal, payment_reference: str
+    ) -> Decimal:
+        """수수료가 결제 금액을 넘으면 결제 금액으로 제한해 정산액이 음수가 되지 않게 한다."""
+        if fee_amount <= gross_amount:
+            return fee_amount
+        # 내림: 소수 셋째 자리 이상 금액에서 반올림으로 상한이 결제 금액을 넘지 않게 한다.
+        capped = gross_amount.quantize(TWO_PLACES, rounding=ROUND_DOWN)
+        logger.warning(
+            "Fee exceeds gross amount, capped: ref=%s, fee=%s, gross=%s",
+            payment_reference,
+            fee_amount,
+            gross_amount,
+        )
+        return capped
 
     @staticmethod
     def _calculate_fee(

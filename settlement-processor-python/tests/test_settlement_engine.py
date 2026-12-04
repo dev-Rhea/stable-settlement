@@ -189,3 +189,124 @@ class TestSettlementEngineEdgeCases:
         )
         assert detail.fee_amount == expected_fee
         assert detail.net_amount == Decimal("12345.67") - expected_fee
+
+
+class TestSettlementEngineFeeCap:
+    """수수료가 결제 금액을 넘으면 정산액이 음수가 되지 않도록 결제 금액으로 상한을 둔다."""
+
+    def test_fixed_fee_larger_than_amount_is_capped(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_type="FIXED", fee_value=Decimal("1000.0000"))
+
+        engine = SettlementEngine(session_factory)
+        detail = engine.process_payment(_make_event(amount="300"))
+
+        assert detail is not None
+        assert detail.fee_amount == Decimal("300.00")
+        assert detail.net_amount == Decimal("0.00")
+
+    def test_min_fee_larger_than_amount_is_capped(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_value=Decimal("0.0100"), min_fee=Decimal("500.00"))
+
+        engine = SettlementEngine(session_factory)
+        detail = engine.process_payment(_make_event(amount="200"))
+
+        assert detail is not None
+        assert detail.fee_amount == Decimal("200.00")
+        assert detail.net_amount == Decimal("0.00")
+
+    def test_fee_equal_to_amount_is_not_changed(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_type="FIXED", fee_value=Decimal("100.0000"))
+
+        engine = SettlementEngine(session_factory)
+        detail = engine.process_payment(_make_event(amount="100"))
+
+        assert detail is not None
+        assert detail.fee_amount == Decimal("100.00")
+        assert detail.net_amount == Decimal("0.00")
+
+
+class TestSettlementEnginePolicyValidation:
+    """잘못 입력된 수수료 정책(예: 2.5% 를 2.5 로 입력)으로 정산이 만들어지지 않아야 한다."""
+
+    @pytest.mark.parametrize(
+        "fee_value",
+        [Decimal("2.5000"), Decimal("1.0001"), Decimal("-0.0100")],
+    )
+    def test_percentage_rate_out_of_range_raises(self, session_factory, fee_value):
+        with session_factory() as s:
+            _insert_policy(s, fee_value=fee_value)
+
+        engine = SettlementEngine(session_factory)
+        with pytest.raises(ValueError, match="Invalid fee policy"):
+            engine.process_payment(_make_event())
+
+        with session_factory() as s:
+            assert s.query(SettlementDetail).count() == 0
+
+    def test_percentage_rate_of_one_is_allowed(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_value=Decimal("1.0000"))
+
+        engine = SettlementEngine(session_factory)
+        detail = engine.process_payment(_make_event(amount="100"))
+
+        assert detail.fee_amount == Decimal("100.00")
+        assert detail.net_amount == Decimal("0.00")
+
+    def test_negative_fixed_fee_raises(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_type="FIXED", fee_value=Decimal("-1.0000"))
+
+        engine = SettlementEngine(session_factory)
+        with pytest.raises(ValueError, match="Invalid fee policy"):
+            engine.process_payment(_make_event())
+
+    def test_unknown_fee_type_raises(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_type="TIERED")
+
+        engine = SettlementEngine(session_factory)
+        with pytest.raises(ValueError, match="Invalid fee policy"):
+            engine.process_payment(_make_event())
+
+    def test_min_fee_greater_than_max_fee_raises(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(
+                s, min_fee=Decimal("500.00"), max_fee=Decimal("100.00")
+            )
+
+        engine = SettlementEngine(session_factory)
+        with pytest.raises(ValueError, match="Invalid fee policy"):
+            engine.process_payment(_make_event())
+
+    def test_negative_min_fee_raises(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, min_fee=Decimal("-1.00"))
+
+        engine = SettlementEngine(session_factory)
+        with pytest.raises(ValueError, match="Invalid fee policy"):
+            engine.process_payment(_make_event())
+
+    def test_negative_max_fee_raises(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, max_fee=Decimal("-1.00"))
+
+        engine = SettlementEngine(session_factory)
+        with pytest.raises(ValueError, match="Invalid fee policy"):
+            engine.process_payment(_make_event())
+
+
+class TestSettlementEngineFeeCapRounding:
+    def test_cap_never_exceeds_gross_with_extra_decimals(self, session_factory):
+        with session_factory() as s:
+            _insert_policy(s, fee_type="FIXED", fee_value=Decimal("1.0000"))
+
+        engine = SettlementEngine(session_factory)
+        detail = engine.process_payment(_make_event(amount="0.005"))
+
+        assert detail is not None
+        assert detail.fee_amount == Decimal("0.00")
+        assert detail.net_amount >= Decimal("0")
