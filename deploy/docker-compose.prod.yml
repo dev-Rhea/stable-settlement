@@ -150,7 +150,7 @@ services:
       kafka:
         condition: service_healthy
       mock-pg-server:
-        condition: service_started
+        condition: service_healthy
     environment:
       <<: *jvm-env
       # 같은 호스트 내부 브리지 네트워크 통신이라 TLS 를 쓰지 않는다. DB 를 RDS 로 분리하면 useSSL=true 로 바꿀 것.
@@ -194,6 +194,8 @@ services:
     environment:
       <<: *jvm-env
       PAYMENT_SERVICE_CALLBACK_URL: http://payment-service:8080/internal/pg-callback
+      # 낮은 CPU 크레딧의 첫 요청에 DispatcherServlet 초기화가 겹치지 않게 한다.
+      SPRING_MVC_SERVLET_LOAD_ON_STARTUP: "1"
     read_only: true
     tmpfs:
       - /tmp
@@ -203,6 +205,13 @@ services:
       resources:
         limits:
           memory: 320M
+    healthcheck:
+      # 존재하지 않는 거래 조회의 404 로 Spring MVC 라우팅 준비 상태를 확인한다.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /pg/transactions/healthcheck HTTP/1.0\\r\\n\\r\\n' >&3 && grep -qE '^HTTP/1\\.[01] 404' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     logging: *default-logging
 
   settlement-processor:
