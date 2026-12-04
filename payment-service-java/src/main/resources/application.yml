@@ -40,6 +40,10 @@ spring:
 
 server:
   port: 8080
+  # 운영에서는 Caddy 가 TLS 를 끝내고 X-Forwarded-Proto/Host/For 를 붙여 전달한다.
+  # 이를 따라야 Swagger 서버 주소·리다이렉트가 https 로 만들어진다.
+  # 결제 서비스 포트는 외부에 공개되지 않아(Caddy 만 접근) 헤더 위조 경로가 없다.
+  forward-headers-strategy: framework
 
 jwt:
   secret: ${JWT_SECRET}
