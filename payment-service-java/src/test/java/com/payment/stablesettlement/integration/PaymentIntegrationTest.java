@@ -119,6 +119,24 @@ class PaymentIntegrationTest extends TestContainerConfig {
     }
 
     @Test
+    @DisplayName("인코딩된 결제 경로도 사용자별 요청 한도를 우회할 수 없다")
+    void encodedPaymentPathCannotBypassRateLimit() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            mockMvc.perform(post("/api/v1/payments")
+                    .header("Authorization", TestJwtHelper.bearerToken(1L))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{}"))
+                .andExpect(status().isBadRequest());
+        }
+
+        mockMvc.perform(post(java.net.URI.create("/api/v1/%70ayments"))
+                .header("Authorization", TestJwtHelper.bearerToken(1L))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+            .andExpect(status().isTooManyRequests());
+    }
+
+    @Test
     @DisplayName("결제 요청은 202 Accepted와 PENDING 상태로 응답하고 잔액은 가예약만 된다")
     void processPaymentReturnsPending() throws Exception {
         PaymentRequest request = new PaymentRequest(

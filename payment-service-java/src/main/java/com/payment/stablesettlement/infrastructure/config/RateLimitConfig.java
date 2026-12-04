@@ -16,10 +16,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -27,6 +30,9 @@ import java.util.function.Supplier;
 
 @Configuration
 public class RateLimitConfig {
+
+    private static final RequestMatcher PAYMENT_REQUEST = PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, "/api/v1/payments");
 
     @Value("${rate-limit.capacity}")
     private int capacity;
@@ -70,9 +76,7 @@ public class RateLimitConfig {
             protected void doFilterInternal(HttpServletRequest request,
                                             HttpServletResponse response,
                                             FilterChain filterChain) throws ServletException, IOException {
-                String uri = request.getRequestURI().replaceAll(";.*", "").replaceAll("/+$", "");
-                if (!"POST".equalsIgnoreCase(request.getMethod()) ||
-                        !uri.equals("/api/v1/payments")) {
+                if (!PAYMENT_REQUEST.matches(request)) {
                     filterChain.doFilter(request, response);
                     return;
                 }
