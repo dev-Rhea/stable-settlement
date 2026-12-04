@@ -174,3 +174,35 @@ CREATE TABLE IF NOT EXISTS operational_alert (
     created_at          DATETIME(6) NOT NULL,
     CONSTRAINT uk_operational_alert UNIQUE (reconciliation_date, payment_reference, mismatch_status)
 );
+
+-- 대사 결과 (reconciliation-batch 가 기록, 운영 API 가 조회).
+-- 결제 서비스가 배치보다 먼저 기동해도 조회할 수 있도록 같은 정의를 둔다.
+-- reconciliation-batch/src/main/resources/schema-reconciliation.sql 과 반드시 같아야 한다 (ReconciliationSchemaConsistencyTest).
+CREATE TABLE IF NOT EXISTS reconciliation_result (
+    id                  BIGINT AUTO_INCREMENT PRIMARY KEY,
+    reconciliation_date DATE NOT NULL,
+    payment_reference   VARCHAR(255) NOT NULL,
+    internal_amount     DECIMAL(20, 2),
+    external_amount     DECIMAL(20, 2),
+    currency            VARCHAR(10) NOT NULL,
+    status              VARCHAR(20) NOT NULL,
+    detected_at         DATETIME(6) NOT NULL,
+    CONSTRAINT uk_reconciliation_result UNIQUE (reconciliation_date, payment_reference)
+);
+
+-- 대사 불일치 LLM 분석 결과 (settlement-processor 가 기록, 운영 API 가 조회)
+CREATE TABLE IF NOT EXISTS reconciliation_analysis (
+    id                    BIGINT AUTO_INCREMENT PRIMARY KEY,
+    reconciliation_date   DATE NOT NULL,
+    status                VARCHAR(20) NOT NULL,
+    total_count           INT NOT NULL,
+    external_only_count   INT NOT NULL,
+    internal_only_count   INT NOT NULL,
+    amount_mismatch_count INT NOT NULL,
+    analysis_text         MEDIUMTEXT,
+    error_message         VARCHAR(2000),
+    model                 VARCHAR(100) NOT NULL,
+    created_at            DATETIME(6) NOT NULL,
+    INDEX idx_analysis_date (reconciliation_date, id),
+    CONSTRAINT chk_analysis_status CHECK (status IN ('ANALYZED', 'FAILED'))
+);

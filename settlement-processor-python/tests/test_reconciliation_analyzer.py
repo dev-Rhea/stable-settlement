@@ -138,4 +138,20 @@ class TestReconciliationAnalyzerApiCall:
             MockClient.return_value.messages.create.return_value = mock_response
             analyzer.analyze("2026-12-01", mismatches)
 
-        MockClient.assert_called_once_with(api_key="sk-ant-secret")
+        MockClient.assert_called_once()
+        assert MockClient.call_args.kwargs["api_key"] == "sk-ant-secret"
+
+class TestReconciliationAnalyzerModel:
+    def test_exposes_model_name_for_persistence(self):
+        assert ReconciliationAnalyzer(api_key="k", model="claude-test").model == "claude-test"
+
+    def test_client_uses_bounded_timeout(self):
+        """기본 600초·재시도 2회면 컨슈머 스레드가 오래 묶인다."""
+        mock_anthropic = MagicMock()
+        mock_anthropic.return_value.messages.create.return_value.content = [MagicMock(text="ok")]
+        with patch("anthropic.Anthropic", mock_anthropic):
+            ReconciliationAnalyzer(api_key="k").analyze("2026-12-01", [])
+
+        kwargs = mock_anthropic.call_args.kwargs
+        assert kwargs["timeout"] <= 60
+        assert kwargs["max_retries"] <= 1

@@ -45,6 +45,14 @@ jwt:
   secret: ${JWT_SECRET}
   expiration-ms: 3600000
 
+# 운영 API(/api/v1/admin/**) Basic Auth. 해시가 비어 있으면 운영 API 전체가 막힌다.
+admin:
+  username: ${ADMIN_USERNAME:}
+  password-hash: ${ADMIN_PASSWORD_HASH:}
+  rate-limit:
+    # 인증 전 IP 별 제한 (bcrypt 검증 비용을 이용한 무차별 대입·CPU 고갈 방지)
+    requests-per-minute: ${ADMIN_RATE_LIMIT_PER_MINUTE:30}
+
 rate-limit:
   capacity: 10
   refill-tokens: 10

@@ -182,8 +182,15 @@ Caddy 가 Let's Encrypt 인증서를 자동 발급한다. 보안 그룹에서 80
 | `https://<DOMAIN>/demo.html` | 데모 페이지 (토큰 발급 시 Basic Auth `DEMO_AUTH_*` 입력) |
 | `https://<DOMAIN>/swagger-ui.html` | API 문서 |
 | `https://<DOMAIN>/actuator/health` | 헬스체크 (`{"status":"UP"}`) |
+| `https://<DOMAIN>/api/v1/admin/reconciliation/<날짜>` | 대사 결과 요약 (운영자 계정 `ADMIN_*`) |
+| `https://<DOMAIN>/api/v1/admin/reconciliation/<날짜>/analysis` | 대사 불일치 LLM 분석 결과 (운영자 계정 `ADMIN_*`) |
 
 - 데모 페이지로 결제를 시연하려면 `SPRING_PROFILES_ACTIVE=dev` 여야 한다 (시드 잔액·토큰 발급 API).
+- 운영 API(`/api/v1/admin/**`)는 결제 서비스가 운영자 계정(`ADMIN_USERNAME`/`ADMIN_PASSWORD_HASH`)으로 직접 인증한다.
+  결제 참조번호·금액·예외 메시지가 보이므로 **데모 계정과 다른 계정**을 쓰고 공유하지 않는다 (비워 두면 닫힘).
+  인증 전에 IP 별 분당 30회로 제한된다 (`ADMIN_RATE_LIMIT_PER_MINUTE`).
+  LLM 분석 결과를 보려면 `.env.prod` 에 `RECONCILIATION_ANALYSIS_ENABLED=true` 와 `ANTHROPIC_API_KEY` 를 설정하고,
+  대사 배치가 한 번 돌아야 한다 (`./scripts/run-reconciliation.sh <날짜>` 로 즉시 실행 가능).
 - Basic Auth 계정을 포트폴리오에 함께 적으면 누구나 데모 결제를 할 수 있다. 실제 돈이 오가지 않는 데모용임을 전제로 공유한다.
 
 ## 5-1. 가맹점 수수료 정책 입력

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import datetime
 import json
 import logging
-import signal
+import threading
 import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from config.settings import Settings
+    from src.analysis_store import AnalysisStore
     from src.reconciliation_analyzer import ReconciliationAnalyzer
 
 logger = logging.getLogger(__name__)
@@ -24,10 +26,18 @@ class ReconciliationEventConsumer:
     도착하지 않으면 flush하여 LLM 분석을 트리거한다.
     """
 
-    def __init__(self, settings: Settings, analyzer: ReconciliationAnalyzer):
+    def __init__(
+        self,
+        settings: Settings,
+        analyzer: ReconciliationAnalyzer,
+        analysis_store: AnalysisStore | None = None,
+    ):
         self._settings = settings
         self._analyzer = analyzer
+        self._analysis_store = analysis_store
         self._running = False
+        # start() 보다 stop() 이 먼저 불려도 루프가 돌지 않도록 이벤트로도 기록한다.
+        self._stop_requested = threading.Event()
         # {reconciliationDate: [mismatch_dict, ...]}
         self._buffers: dict[str, list[dict]] = {}
         # {reconciliationDate: monotonic time of first message}
@@ -46,13 +56,8 @@ class ReconciliationEventConsumer:
         )
         consumer.subscribe([self._settings.reconciliation_topic])
         self._running = True
-
-        def _shutdown(signum, frame):
-            logger.info("ReconciliationEventConsumer received signal %s, shutting down", signum)
-            self._running = False
-
-        signal.signal(signal.SIGTERM, _shutdown)
-        signal.signal(signal.SIGINT, _shutdown)
+        # 이 컨슈머는 main.py 에서 별도 스레드로 실행된다. signal.signal() 은 메인 스레드에서만
+        # 호출할 수 있으므로 여기서 시그널을 등록하지 않고, 종료는 메인 스레드가 stop() 으로 요청한다.
 
         logger.info(
             "ReconciliationEventConsumer started, topic=%s, group=%s",
@@ -61,7 +66,7 @@ class ReconciliationEventConsumer:
         )
 
         try:
-            while self._running:
+            while self._running and not self._stop_requested.is_set():
                 msg = consumer.poll(1.0)
                 if msg is None:
                     self._flush_expired()
@@ -72,9 +77,17 @@ class ReconciliationEventConsumer:
                 self._handle_message(consumer, msg)
                 self._flush_expired()
         finally:
-            self._flush_all()
+            if self._stop_requested.is_set():
+                self._record_interrupted()
+            else:
+                self._flush_all()
             consumer.close()
             logger.info("ReconciliationEventConsumer closed")
+
+    def stop(self) -> None:
+        """폴링 루프를 끝낸다. 남은 버퍼는 start() 의 finally 에서 분석된다."""
+        self._stop_requested.set()
+        self._running = False
 
     def _handle_message(self, consumer, msg) -> None:
         try:
@@ -87,6 +100,11 @@ class ReconciliationEventConsumer:
         date = payload.get("reconciliationDate")
         if not date:
             logger.warning("Missing reconciliationDate in reconciliation event, skipping")
+            consumer.commit(message=msg)
+            return
+        if not _is_iso_date(date):
+            # 잘못된 날짜로 LLM 을 호출하면 비용만 들고 결과를 저장할 수도 없다.
+            logger.warning("Invalid reconciliationDate=%r in reconciliation event, skipping", date)
             consumer.commit(message=msg)
             return
 
@@ -111,6 +129,19 @@ class ReconciliationEventConsumer:
         for date in list(self._buffers.keys()):
             self._analyze_and_clear(date)
 
+    def _record_interrupted(self) -> None:
+        """종료 중에는 LLM 응답을 기다리지 않는다 (docker stop 유예 시간 안에 끝내야 한다).
+        버퍼의 오프셋은 이미 커밋됐으므로 조용히 버리지 않고 FAILED 로 남겨 운영 API 에서 보이게 한다."""
+        for date in list(self._buffers.keys()):
+            mismatches = self._buffers.pop(date)
+            self._buffer_start.pop(date, None)
+            logger.warning(
+                "Shutdown before analysis for date=%s (%d mismatches)", date, len(mismatches)
+            )
+            self._persist(lambda store, d=date, m=mismatches: store.save_failure(
+                d, m, "Interrupted by shutdown before analysis", self._analyzer.model
+            ), date)
+
     def _analyze_and_clear(self, date: str) -> None:
         mismatches = self._buffers.pop(date, [])
         self._buffer_start.pop(date, None)
@@ -121,10 +152,37 @@ class ReconciliationEventConsumer:
         )
         try:
             analysis = self._analyzer.analyze(date, mismatches)
-            logger.info("=== Reconciliation Analysis [%s] ===\n%s", date, analysis)
-        except Exception:
+        except Exception as e:
             logger.exception(
                 "LLM analysis failed for date=%s (non-blocking, %d mismatches skipped)",
                 date,
                 len(mismatches),
             )
+            self._persist(lambda store: store.save_failure(
+                date, mismatches, f"{type(e).__name__}: {e}", self._analyzer.model
+            ), date)
+            return
+
+        logger.info("=== Reconciliation Analysis [%s] ===\n%s", date, analysis)
+        self._persist(lambda store: store.save_success(
+            date, mismatches, analysis, self._analyzer.model
+        ), date)
+
+    def _persist(self, save, date: str) -> None:
+        """분석 결과 저장 실패는 컨슈머를 멈추지 않는다 (분석 결과는 로그에도 남아 있다)."""
+        if self._analysis_store is None:
+            return
+        try:
+            save(self._analysis_store)
+        except Exception:
+            logger.exception("Failed to save reconciliation analysis for date=%s", date)
+
+
+def _is_iso_date(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True

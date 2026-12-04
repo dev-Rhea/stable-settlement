@@ -7,6 +7,9 @@ logger = logging.getLogger(__name__)
 
 _MODEL = "claude-haiku-4-5-20251001"
 _MAX_TOKENS = 512
+# SDK 기본값(600초, 재시도 2회)이면 분석 컨슈머 스레드가 오래 묶인다.
+_TIMEOUT_SECONDS = 60.0
+_MAX_RETRIES = 1
 
 
 class ReconciliationAnalyzer:
@@ -16,10 +19,14 @@ class ReconciliationAnalyzer:
         self._api_key = api_key
         self._model = model
 
+    @property
+    def model(self) -> str:
+        return self._model
+
     def analyze(self, reconciliation_date: str, mismatches: list[dict]) -> str:
         from anthropic import Anthropic
 
-        client = Anthropic(api_key=self._api_key)
+        client = Anthropic(api_key=self._api_key, timeout=_TIMEOUT_SECONDS, max_retries=_MAX_RETRIES)
         prompt = self._build_prompt(reconciliation_date, mismatches)
         response = client.messages.create(
             model=self._model,

@@ -6,6 +6,7 @@ from typing import Optional
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Date,
     DateTime,
     Index,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import DATETIME as MYSQL_DATETIME
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -165,4 +167,32 @@ class SettlementFailure(Base):
         ),
         Index("idx_failure_status", "status", "id"),
         Index("idx_failure_payment_ref", "payment_reference"),
+    )
+
+
+class ReconciliationAnalysis(Base):
+    """대사 불일치에 대한 LLM 분석 결과. 결제 서비스의 운영 API 가 조회한다."""
+
+    __tablename__ = "reconciliation_analysis"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    reconciliation_date: Mapped[datetime.date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    total_count: Mapped[int] = mapped_column(nullable=False)
+    external_only_count: Mapped[int] = mapped_column(nullable=False)
+    internal_only_count: Mapped[int] = mapped_column(nullable=False)
+    amount_mismatch_count: Mapped[int] = mapped_column(nullable=False)
+    analysis_text: Mapped[Optional[str]] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    # UTC (naive). MySQL DDL 은 DATETIME(6).
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=False).with_variant(MYSQL_DATETIME(fsp=6), "mysql"), nullable=False
+    )
+
+    __table_args__ = (
+        Index("idx_analysis_date", "reconciliation_date", "id"),
+        CheckConstraint("status IN ('ANALYZED', 'FAILED')", name="chk_analysis_status"),
     )

@@ -62,10 +62,28 @@ docker compose up -d --build settlement-processor
   → ReconciliationEventConsumer (settlement-processor)
       동일 날짜 불일치를 30초 윈도우로 배치 수집
       → Claude Haiku API 호출
-      → settlement-processor 로그에 분석 결과 출력
+      → reconciliation_analysis 테이블에 저장 (실패하면 status=FAILED 와 오류)
+      → 결제 서비스 운영 API 로 조회 (아래)
 ```
 
-**출력 예시** (`docker compose logs -f settlement-processor`)
+**결과 조회 (운영 API, Swagger 의 "운영: 대사 결과 조회")**
+
+대사 배치와 분석은 API 로 실행하지 않는다(매일 00:30 UTC 자동 실행). 운영 API 는 그 결과를 읽기 전용으로 보여 주며,
+일반 사용자 JWT 가 아닌 운영자 Basic Auth(`ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH`, bcrypt)로만 열린다.
+해시를 설정하지 않으면 운영 API 는 닫힌다.
+
+| API | 내용 |
+|---|---|
+| `GET /api/v1/admin/reconciliation/{date}` | 분류별 건수 + MATCHED 가 아닌 불일치 목록 (최대 200건) |
+| `GET /api/v1/admin/reconciliation/{date}/analysis` | LLM 분석 결과 (최신순 최대 10건, 실패 포함) |
+| `GET /api/v1/admin/alerts?date=` | 운영 알림 (date 생략 시 최근 100건) |
+
+```bash
+# 해시 생성: docker run --rm httpd:2.4-alpine htpasswd -nbBC 10 '' '<비밀번호>' | tr -d ':\n'
+curl -u admin:<비밀번호> http://localhost:8080/api/v1/admin/reconciliation/2026-12-04/analysis
+```
+
+**로그 출력 예시** (`docker compose logs -f settlement-processor`, 분석 결과는 로그에도 남는다)
 
 ```
 === Reconciliation Analysis [2026-12-04] ===
