@@ -7,9 +7,8 @@ import com.payment.stablesettlement.domain.signing.SigningKeyRepository;
 import com.payment.stablesettlement.infrastructure.kms.KmsEnvelopeEncryptor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
-import software.amazon.awssdk.services.kms.KmsClient;
 
 import org.springframework.dao.DataIntegrityViolationException;
 
@@ -26,7 +25,9 @@ import java.util.Base64;
 
 @Slf4j
 @Service
-@ConditionalOnBean(KmsClient.class)
+// @ConditionalOnBean(KmsClient.class) 는 컴포넌트 스캔 시점에 KmsConfig 가 아직 등록되지 않아 항상 false 였다.
+// KmsConfig 와 같은 프로퍼티 조건을 써서 등록 순서와 무관하게 결정한다.
+@ConditionalOnProperty(name = "kms.enabled", havingValue = "true")
 public class TransactionSigningService implements TransactionSigner {
 
     private static final String ALGORITHM = "SHA256withECDSA";

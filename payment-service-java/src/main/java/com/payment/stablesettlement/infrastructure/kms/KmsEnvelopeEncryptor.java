@@ -2,7 +2,7 @@ package com.payment.stablesettlement.infrastructure.kms;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.kms.KmsClient;
@@ -19,7 +19,7 @@ import java.util.Arrays;
 import java.util.Base64;
 
 @Component
-@ConditionalOnBean(KmsClient.class)
+@ConditionalOnProperty(name = "kms.enabled", havingValue = "true")
 public class KmsEnvelopeEncryptor {
 
     private static final Logger log = LoggerFactory.getLogger(KmsEnvelopeEncryptor.class);

@@ -1,15 +1,14 @@
 package com.payment.stablesettlement.infrastructure.kms;
 
 import com.payment.stablesettlement.application.service.TransactionSigner;
-import com.payment.stablesettlement.application.service.TransactionSigningService;
 import com.payment.stablesettlement.domain.payment.Payment;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Slf4j
 @Component
-@ConditionalOnMissingBean(TransactionSigningService.class)
+@ConditionalOnProperty(name = "kms.enabled", havingValue = "false", matchIfMissing = true)
 public class NoOpTransactionSigner implements TransactionSigner {
 
     @Override
